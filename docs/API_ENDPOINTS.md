@@ -67,6 +67,7 @@ Saved-only rows have `applied_at: null`; use `created_at` to display when they w
 | POST, DELETE | `/api/jobs/{job_id}/save` | Save a job or remove a saved-only job. |
 | POST | `/api/jobs/{job_id}/apply` | Apply to employer job. |
 | POST | `/api/jobs/{job_id}/application/confirm-external` | Mark external apply as applied after user confirmation. |
+| PATCH | `/api/jobs/{job_id}/application/status` | Update your own status (`saved`, `applied`, `in_review`, `interview`, `done`). Body: `{"status":"interview"}`. |
 | DELETE | `/api/jobs/{job_id}/application` | Withdraw application. |
 | GET | `/api/users/me/applications?status=saved` | List saved jobs; omit `status` to list all. Also supports `applied`, `in_review`, `interview`, `done`. |
 | GET | `/api/users/me/applications` | My applications (includes status and `employer_viewed_cv`). |

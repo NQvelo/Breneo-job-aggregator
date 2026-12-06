@@ -134,6 +134,24 @@ class JobApplicationService:
         logger.info("User %s withdrew application for job %s", user_id, job_id)
         return withdrawn
 
+    def update_status(self, user_id: str, job_id: int, new_status: str) -> JobApplication:
+        application = self.repo.get_application_row(user_id, job_id)
+        if not application or application.withdrawn_at is not None:
+            raise ApplicationNotFoundError("No active saved job or application found for this job.")
+
+        previous_status = application.status
+        application.status = new_status
+        if new_status == JobApplication.Status.SAVED:
+            application.applied_at = None
+        elif application.applied_at is None:
+            application.applied_at = timezone.now()
+        application.save(update_fields=["status", "applied_at", "updated_at"])
+        if (previous_status == JobApplication.Status.SAVED) != (
+            new_status == JobApplication.Status.SAVED
+        ):
+            bump_applied_jobs_version(user_id)
+        return application
+
     def list_user_applications(
         self,
         user_id: str,

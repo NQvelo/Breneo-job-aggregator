@@ -192,6 +192,12 @@ API_GROUPS = [
                 "description": "Mark an external application applied after the user confirms submission.",
             },
             {
+                "methods": ["PATCH"],
+                "path": "/api/jobs/{job_id}/application/status",
+                "description": "Update your own saved-job/application status.",
+                "body_example": {"status": "interview"},
+            },
+            {
                 "methods": ["DELETE"],
                 "path": "/api/jobs/{job_id}/application",
                 "description": "Withdraw application.",

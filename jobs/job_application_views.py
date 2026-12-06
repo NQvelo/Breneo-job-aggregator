@@ -7,6 +7,7 @@ import logging
 from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
 from rest_framework import serializers as drf_serializers, status
 from rest_framework.exceptions import AuthenticationFailed, NotAuthenticated, PermissionDenied
+from rest_framework.serializers import ChoiceField, Serializer
 from rest_framework.views import APIView
 
 from .api_response import error_response, success_response
@@ -14,9 +15,9 @@ from .application_exceptions import JobApplicationError
 from .applicant_profile import resolve_applicant_profile
 from .authentication import ApplicationBFFRequiredAuthentication, get_application_user_id
 from .breneo_user import external_user_id_from_request
+from .models import JobApplication
 from .pagination import ApplicationPagination
 from .permissions import CanViewJobApplicants, IsApplicationUserAuthenticated
-from .models import JobApplication
 from .serializers import JobApplicantSerializer, JobApplicationSerializer
 from .serializers_cv_views import JobApplicantCvViewSerializer
 from .services.applicant_cv_views import ApplicantCvViewService
@@ -118,6 +119,10 @@ _applicant_list_envelope = inline_serializer(
         ),
     },
 )
+
+
+class ApplicationStatusUpdateSerializer(Serializer):
+    status = ChoiceField(choices=JobApplication.Status.choices)
 
 
 class JobApplicationBaseView(APIView):
@@ -327,6 +332,55 @@ class ConfirmExternalApplicationView(JobApplicationBaseView):
                 context=self._serializer_context(request, [application]),
             ).data,
             message="External application confirmed",
+        )
+
+
+class JobApplicationStatusView(JobApplicationBaseView):
+    """PATCH /api/jobs/<job_id>/application/status — update own application status."""
+
+    authentication_classes = [ApplicationBFFRequiredAuthentication]
+    permission_classes = [IsApplicationUserAuthenticated]
+
+    @extend_schema(
+        tags=["Job applications"],
+        summary="Update my job status",
+        description=(
+            "Update the authenticated applicant's own status. Allowed values: saved, applied, "
+            "in_review, interview, done. Setting saved clears applied_at; moving from saved "
+            "to any other status sets applied_at if it was not already set."
+        ),
+        parameters=APPLICATION_BFF_PARAMS,
+        request=ApplicationStatusUpdateSerializer,
+        responses={
+            200: _application_envelope,
+            400: _envelope,
+            401: _envelope,
+            404: _envelope,
+        },
+    )
+    def patch(self, request, job_id: int):
+        serializer = ApplicationStatusUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user_id = get_application_user_id(request)
+        try:
+            application = self.get_service().update_status(
+                user_id,
+                job_id,
+                serializer.validated_data["status"],
+            )
+        except JobApplicationError as exc:
+            return error_response(
+                exc.message,
+                status_code=exc.status_code,
+                error=exc.error_code,
+                details=exc.details,
+            )
+        return success_response(
+            JobApplicationSerializer(
+                application,
+                context=self._serializer_context(request, [application]),
+            ).data,
+            message="Job status updated successfully",
         )
 
 

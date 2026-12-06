@@ -185,6 +185,56 @@ class JobApplicationAPITests(TestCase):
             JobApplication.objects.filter(external_user_id=self.user_id, job=self.job).exists()
         )
 
+    def test_user_can_update_own_application_status(self):
+        application = JobApplication.objects.create(
+            external_user_id=self.user_id,
+            job=self.job,
+            applied_at=timezone.now(),
+        )
+        response = self.client.patch(
+            reverse("job_application_status", kwargs={"job_id": self.job.id}),
+            {"external_user_id": self.user_id, "status": "interview"},
+            format="json",
+            **_bff_headers(self.user_id),
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["data"]["status"], JobApplication.Status.INTERVIEW)
+        application.refresh_from_db()
+        self.assertEqual(application.status, JobApplication.Status.INTERVIEW)
+
+    def test_status_update_rejects_unknown_status(self):
+        JobApplication.objects.create(
+            external_user_id=self.user_id,
+            job=self.job,
+            applied_at=timezone.now(),
+        )
+        response = self.client.patch(
+            reverse("job_application_status", kwargs={"job_id": self.job.id}),
+            {"external_user_id": self.user_id, "status": "rejected"},
+            format="json",
+            **_bff_headers(self.user_id),
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_status_update_only_changes_authenticated_users_application(self):
+        JobApplication.objects.create(
+            external_user_id=self.other_user_id,
+            job=self.job,
+            applied_at=timezone.now(),
+        )
+        response = self.client.patch(
+            reverse("job_application_status", kwargs={"job_id": self.job.id}),
+            {"external_user_id": self.user_id, "status": "done"},
+            format="json",
+            **_bff_headers(self.user_id),
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        other_application = JobApplication.objects.get(
+            external_user_id=self.other_user_id,
+            job=self.job,
+        )
+        self.assertEqual(other_application.status, JobApplication.Status.APPLIED)
+
     def test_unsave_deletes_saved_row_but_not_an_application(self):
         save_url = (
             f"{reverse('job_save', kwargs={'job_id': self.job.id})}"
