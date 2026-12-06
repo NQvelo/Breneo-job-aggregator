@@ -16,6 +16,7 @@ from .authentication import ApplicationBFFRequiredAuthentication, get_applicatio
 from .breneo_user import external_user_id_from_request
 from .pagination import ApplicationPagination
 from .permissions import CanViewJobApplicants, IsApplicationUserAuthenticated
+from .models import JobApplication
 from .serializers import JobApplicantSerializer, JobApplicationSerializer
 from .serializers_cv_views import JobApplicantCvViewSerializer
 from .services.applicant_cv_views import ApplicantCvViewService
@@ -44,6 +45,15 @@ APPLICATION_SORT_PARAMS = [
     ),
 ]
 
+APPLICATION_STATUS_PARAM = OpenApiParameter(
+    name="status",
+    type=str,
+    location=OpenApiParameter.QUERY,
+    enum=[value for value, _ in JobApplication.Status.choices],
+    required=False,
+    description="Filter by application status.",
+)
+
 APPLICATION_BFF_PARAMS = [
     OpenApiParameter(
         name="X-Application-Key",
@@ -67,6 +77,45 @@ _envelope = inline_serializer(
         "success": drf_serializers.BooleanField(),
         "message": drf_serializers.CharField(),
         "data": drf_serializers.JSONField(),
+    },
+)
+
+_application_envelope = inline_serializer(
+    name="JobApplicationEnvelope",
+    fields={
+        "success": drf_serializers.BooleanField(),
+        "message": drf_serializers.CharField(),
+        "data": JobApplicationSerializer(),
+    },
+)
+
+_application_list_envelope = inline_serializer(
+    name="JobApplicationListEnvelope",
+    fields={
+        "success": drf_serializers.BooleanField(),
+        "message": drf_serializers.CharField(),
+        "data": inline_serializer(
+            name="JobApplicationListData",
+            fields={
+                "items": JobApplicationSerializer(many=True),
+                "pagination": drf_serializers.JSONField(allow_null=True),
+            },
+        ),
+    },
+)
+
+_applicant_list_envelope = inline_serializer(
+    name="JobApplicantListEnvelope",
+    fields={
+        "success": drf_serializers.BooleanField(),
+        "message": drf_serializers.CharField(),
+        "data": inline_serializer(
+            name="JobApplicantListData",
+            fields={
+                "items": JobApplicantSerializer(many=True),
+                "pagination": drf_serializers.JSONField(allow_null=True),
+            },
+        ),
     },
 )
 
@@ -162,7 +211,13 @@ class JobApplyView(JobApplicationBaseView):
             "Only jobs with platform=employer. Fetched ATS jobs use apply_url."
         ),
         parameters=APPLICATION_BFF_PARAMS,
-        responses={201: _envelope, 400: _envelope, 401: _envelope, 404: _envelope, 409: _envelope},
+        responses={
+            201: _application_envelope,
+            400: _envelope,
+            401: _envelope,
+            404: _envelope,
+            409: _envelope,
+        },
     )
     def post(self, request, job_id: int):
         profile = resolve_applicant_profile(request)
@@ -184,6 +239,94 @@ class JobApplyView(JobApplicationBaseView):
             ).data,
             message="Application submitted successfully",
             status_code=status.HTTP_201_CREATED,
+        )
+
+
+class JobSaveView(JobApplicationBaseView):
+    """POST/DELETE /api/jobs/<job_id>/save — save or unsave a job."""
+
+    authentication_classes = [ApplicationBFFRequiredAuthentication]
+    permission_classes = [IsApplicationUserAuthenticated]
+
+    @extend_schema(
+        tags=["Job applications"],
+        summary="Save a job",
+        description="Saves a job for the authenticated applicant without submitting an application.",
+        parameters=APPLICATION_BFF_PARAMS,
+        responses={200: _application_envelope, 201: _application_envelope, 401: _envelope, 404: _envelope},
+    )
+    def post(self, request, job_id: int):
+        profile = resolve_applicant_profile(request)
+        profile.user_id = get_application_user_id(request) or profile.user_id
+        try:
+            application, created = self.get_service().save_job(profile, job_id)
+        except JobApplicationError as exc:
+            return error_response(
+                exc.message,
+                status_code=exc.status_code,
+                error=exc.error_code,
+                details=exc.details,
+            )
+        return success_response(
+            JobApplicationSerializer(
+                application,
+                context=self._serializer_context(request, [application]),
+            ).data,
+            message="Job saved successfully",
+            status_code=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+    @extend_schema(
+        tags=["Job applications"],
+        summary="Unsave a job",
+        parameters=APPLICATION_BFF_PARAMS,
+        responses={200: _envelope, 401: _envelope, 404: _envelope, 409: _envelope},
+    )
+    def delete(self, request, job_id: int):
+        user_id = get_application_user_id(request)
+        try:
+            self.get_service().unsave_job(user_id, job_id)
+        except JobApplicationError as exc:
+            return error_response(
+                exc.message,
+                status_code=exc.status_code,
+                error=exc.error_code,
+                details=exc.details,
+            )
+        return success_response(None, message="Job removed from saved jobs")
+
+
+class ConfirmExternalApplicationView(JobApplicationBaseView):
+    """POST /api/jobs/<job_id>/application/confirm-external."""
+
+    authentication_classes = [ApplicationBFFRequiredAuthentication]
+    permission_classes = [IsApplicationUserAuthenticated]
+
+    @extend_schema(
+        tags=["Job applications"],
+        summary="Confirm an external application",
+        description="Call only after the user confirms submitting an external application.",
+        parameters=APPLICATION_BFF_PARAMS,
+        responses={200: _application_envelope, 401: _envelope, 404: _envelope},
+    )
+    def post(self, request, job_id: int):
+        profile = resolve_applicant_profile(request)
+        profile.user_id = get_application_user_id(request) or profile.user_id
+        try:
+            application = self.get_service().confirm_external_application(profile, job_id)
+        except JobApplicationError as exc:
+            return error_response(
+                exc.message,
+                status_code=exc.status_code,
+                error=exc.error_code,
+                details=exc.details,
+            )
+        return success_response(
+            JobApplicationSerializer(
+                application,
+                context=self._serializer_context(request, [application]),
+            ).data,
+            message="External application confirmed",
         )
 
 
@@ -228,12 +371,25 @@ class UserApplicationsView(JobApplicationBaseView):
     @extend_schema(
         tags=["Job applications"],
         summary="List my applications",
-        parameters=APPLICATION_SORT_PARAMS + APPLICATION_BFF_PARAMS,
-        responses={200: _envelope, 401: _envelope},
+        parameters=APPLICATION_SORT_PARAMS + [APPLICATION_STATUS_PARAM] + APPLICATION_BFF_PARAMS,
+        responses={200: _application_list_envelope, 401: _envelope},
     )
     def get(self, request):
         user_id = get_application_user_id(request)
-        qs = self.get_service().list_user_applications(user_id, sort=self._sort_param(request))
+        status_filter = (request.query_params.get("status") or "").strip()
+        allowed_statuses = {value for value, _ in JobApplication.Status.choices}
+        if status_filter and status_filter not in allowed_statuses:
+            return error_response(
+                "Invalid status filter.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+                error="invalid_status",
+                details={"allowed": sorted(allowed_statuses)},
+            )
+        qs = self.get_service().list_user_applications(
+            user_id,
+            sort=self._sort_param(request),
+            status=status_filter or None,
+        )
         paginator, page = self.paginate_queryset(request, qs)
         items = list(page) if page is not None else list(qs)
         serializer_ctx = self._serializer_context(request, items)
@@ -268,7 +424,7 @@ class JobApplicantsView(JobApplicationBaseView):
                 required=False,
             ),
         ],
-        responses={200: _envelope, 403: _envelope, 404: _envelope},
+        responses={200: _applicant_list_envelope, 403: _envelope, 404: _envelope},
     )
     def get(self, request, job_id: int):
         scoped_uid = external_user_id_from_request(request) or get_application_user_id(request)

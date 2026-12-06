@@ -45,6 +45,10 @@ class JobApplicationService:
         existing = self.repo.get_application_row(user_id, job_id)
         if existing:
             if existing.withdrawn_at is None:
+                if existing.status == JobApplication.Status.SAVED:
+                    application = self.repo.mark_applied(existing, profile)
+                    bump_applied_jobs_version(user_id)
+                    return application
                 raise AlreadyAppliedError("You have already applied to this job.")
             application = self.repo.reactivate(existing, profile)
             bump_applied_jobs_version(user_id)
@@ -58,7 +62,70 @@ class JobApplicationService:
         except IntegrityError:
             raise AlreadyAppliedError("You have already applied to this job.") from None
 
-    def withdraw(self, user_id: int, job_id: int) -> JobApplication:
+    def save_job(self, profile: ApplicantProfile, job_id: int) -> tuple[JobApplication, bool]:
+        profile = enrich_applicant_profile(profile)
+        job = self.repo.get_job(job_id)
+        if not job:
+            raise JobNotFoundError("Job not found")
+
+        existing = self.repo.get_application_row(profile.user_id, job_id)
+        if existing:
+            if existing.withdrawn_at is not None or existing.status == JobApplication.Status.SAVED:
+                return self.repo.save_existing(existing, profile), False
+            return existing, False
+
+        try:
+            application = self.repo.create_application(
+                profile,
+                job,
+                status=JobApplication.Status.SAVED,
+            )
+            return application, True
+        except IntegrityError:
+            existing = self.repo.get_application_row(profile.user_id, job_id)
+            if not existing:
+                raise
+            return existing, False
+
+    def unsave_job(self, user_id: str, job_id: int) -> None:
+        application = self.repo.get_application_row(user_id, job_id)
+        if not application or application.withdrawn_at is not None:
+            raise ApplicationNotFoundError("Saved job not found.")
+        if application.status != JobApplication.Status.SAVED:
+            raise AlreadyAppliedError("An applied job cannot be removed from your application history.")
+        application.delete()
+
+    def confirm_external_application(self, profile: ApplicantProfile, job_id: int) -> JobApplication:
+        profile = enrich_applicant_profile(profile)
+        job = self.repo.get_job(job_id)
+        if not job:
+            raise JobNotFoundError("Job not found")
+        if not job.is_active:
+            raise JobNotAcceptingApplicationsError("Job is not accepting applications")
+        if job_supports_in_app_apply(job):
+            raise EmployerJobOnlyError(
+                "Use the in-app apply endpoint for Breneo employer-posted jobs."
+            )
+
+        existing = self.repo.get_application_row(profile.user_id, job_id)
+        if existing:
+            if existing.withdrawn_at is not None or existing.status == JobApplication.Status.SAVED:
+                application = self.repo.mark_applied(existing, profile)
+                bump_applied_jobs_version(profile.user_id)
+                return application
+            return existing
+
+        try:
+            application = self.repo.create_application(profile, job)
+            bump_applied_jobs_version(profile.user_id)
+            return application
+        except IntegrityError:
+            existing = self.repo.get_application_row(profile.user_id, job_id)
+            if not existing:
+                raise
+            return existing
+
+    def withdraw(self, user_id: str, job_id: int) -> JobApplication:
         application = self.repo.get_active_application(user_id, job_id)
         if not application:
             raise ApplicationNotFoundError("No active application found for this job.")
@@ -67,8 +134,13 @@ class JobApplicationService:
         logger.info("User %s withdrew application for job %s", user_id, job_id)
         return withdrawn
 
-    def list_user_applications(self, user_id: str, sort: str = "-applied_at"):
-        return self.repo.list_for_user(user_id, sort=sort)
+    def list_user_applications(
+        self,
+        user_id: str,
+        sort: str = "-applied_at",
+        status: str | None = None,
+    ):
+        return self.repo.list_for_user(user_id, sort=sort, status=status)
 
     def list_job_applicants(
         self,

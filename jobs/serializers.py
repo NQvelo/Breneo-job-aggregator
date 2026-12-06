@@ -770,6 +770,7 @@ class JobApplicationSerializer(
     job_id = serializers.IntegerField(source="job.id", read_only=True)
     job = JobApplicationJobSummarySerializer(read_only=True)
     is_withdrawn = serializers.BooleanField(read_only=True)
+    status = serializers.ChoiceField(choices=JobApplication.Status.choices, read_only=True)
 
     class Meta:
         model = JobApplication
@@ -807,6 +808,7 @@ class JobApplicantSerializer(
 
     job_id = serializers.IntegerField(source="job.id", read_only=True)
     user = serializers.SerializerMethodField()
+    status = serializers.ChoiceField(choices=JobApplication.Status.choices, read_only=True)
 
     class Meta:
         model = JobApplication

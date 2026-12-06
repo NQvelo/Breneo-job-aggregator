@@ -5,6 +5,8 @@ Machine-readable list of public API routes for GET /api/overview/
 from django.http import JsonResponse
 from django.views import View
 
+from .models import JobApplication
+
 
 AUTH_MODES = {
     "public": "No auth required.",
@@ -32,6 +34,11 @@ RESPONSE_ENVELOPE = {
         "details": "optional object",
     },
 }
+
+APPLICATION_STATUS_VALUES = [
+    {"value": value, "label": label}
+    for value, label in JobApplication.Status.choices
+]
 
 CV_VIEW_WORKFLOW = {
     "table": "job_applicant_cv_views",
@@ -77,7 +84,10 @@ CV_VIEW_WORKFLOW = {
             "method": "POST",
             "path": "/api/jobs/{job_id}/applicants/{applicant_user_id}/cv-view",
             "auth": "employer",
-            "notes": "Creates row or increments view_count and updates last_viewed_at.",
+            "notes": (
+                "Creates row or increments view_count, updates last_viewed_at, and moves an "
+                "applied application to in_review."
+            ),
         },
         {
             "order": 4,
@@ -164,11 +174,22 @@ API_GROUPS = [
         "id": "applications",
         "title": "Job applications (applicant BFF)",
         "auth": "application_bff",
+        "status_values": APPLICATION_STATUS_VALUES,
         "endpoints": [
+            {
+                "methods": ["POST", "DELETE"],
+                "path": "/api/jobs/{job_id}/save",
+                "description": "Save a job (POST) or unsave a saved-only job (DELETE).",
+            },
             {
                 "methods": ["POST"],
                 "path": "/api/jobs/{job_id}/apply",
-                "description": "Apply to employer job. Body: external_user_id + profile fields.",
+                "description": "Apply in-app to an employer job; a saved row transitions to applied.",
+            },
+            {
+                "methods": ["POST"],
+                "path": "/api/jobs/{job_id}/application/confirm-external",
+                "description": "Mark an external application applied after the user confirms submission.",
             },
             {
                 "methods": ["DELETE"],
@@ -178,7 +199,10 @@ API_GROUPS = [
             {
                 "methods": ["GET"],
                 "path": "/api/users/me/applications",
-                "description": "List my applications with employer_viewed_cv summary fields.",
+                "description": (
+                    "List saved jobs and applications with status and employer_viewed_cv fields. "
+                    "Optional ?status=saved|applied|in_review|interview|done."
+                ),
             },
             {
                 "methods": ["GET"],

@@ -16,7 +16,9 @@ def active_applied_job_ids(user_id: str | None) -> set[int]:
         JobApplication.objects.filter(
             external_user_id=str(user_id),
             withdrawn_at__isnull=True,
-        ).values_list("job_id", flat=True)
+        )
+        .exclude(status=JobApplication.Status.SAVED)
+        .values_list("job_id", flat=True)
     )
 
 

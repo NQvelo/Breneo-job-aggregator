@@ -21,6 +21,8 @@ from .employer_company_views import (
 )
 from .job_application_views import (
     JobApplyView,
+    JobSaveView,
+    ConfirmExternalApplicationView,
     JobWithdrawApplicationView,
     UserApplicationsView,
     JobApplicantsView,
@@ -67,6 +69,12 @@ urlpatterns = [
     path('users/me/cv-views', UserCvViewListView.as_view(), name='user_cv_views'),
     path('users/me/cv-views/<int:cv_view_id>', UserCvViewDetailView.as_view(), name='user_cv_view_detail'),
     path('jobs/<int:job_id>/apply', JobApplyView.as_view(), name='job_apply'),
+    path('jobs/<int:job_id>/save', JobSaveView.as_view(), name='job_save'),
+    path(
+        'jobs/<int:job_id>/application/confirm-external',
+        ConfirmExternalApplicationView.as_view(),
+        name='job_confirm_external_application',
+    ),
     path('jobs/<int:job_id>/application', JobWithdrawApplicationView.as_view(), name='job_withdraw_application'),
     path('jobs/<int:job_id>/applicants', JobApplicantsView.as_view(), name='job_applicants'),
     path(

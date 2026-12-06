@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from django.db import transaction
 from django.utils import timezone
 
 from ..application_exceptions import (
@@ -13,7 +14,7 @@ from ..application_exceptions import (
     ForbiddenJobAccessError,
     JobNotFoundError,
 )
-from ..models import CompanyStaffMembership, JobApplicantCvView
+from ..models import CompanyStaffMembership, JobApplicantCvView, JobApplication
 from ..repositories.applicant_cv_views import ApplicantCvViewRepository
 from ..repositories.job_applications import JobApplicationRepository
 
@@ -49,6 +50,13 @@ class ApplicantCvViewService:
         if row.applicant_user_id != applicant_user_id:
             raise ForbiddenJobAccessError("Not authorized to access this CV view record.")
 
+    @staticmethod
+    def _mark_application_in_review(application: JobApplication) -> None:
+        if application.status != JobApplication.Status.APPLIED:
+            return
+        application.status = JobApplication.Status.IN_REVIEW
+        application.save(update_fields=["status", "updated_at"])
+
     def list_for_job(self, job_id: int, *, requester_user_id: str | None = None):
         job = self._get_job(job_id)
         self._assert_viewer_access(job, requester_user_id or "")
@@ -83,12 +91,14 @@ class ApplicantCvViewService:
         if not application:
             raise ApplicationNotFoundError("Applicant has no active application for this job.")
 
-        row = self.cv_repo.record_view(
-            job_id=job_id,
-            applicant_user_id=applicant_user_id,
-            viewer_user_id=viewer_user_id,
-            application=application,
-        )
+        with transaction.atomic():
+            row = self.cv_repo.record_view(
+                job_id=job_id,
+                applicant_user_id=applicant_user_id,
+                viewer_user_id=viewer_user_id,
+                application=application,
+            )
+            self._mark_application_in_review(application)
         logger.info(
             "Employer %s viewed CV of applicant %s for job %s (count=%s)",
             viewer_user_id,
@@ -121,15 +131,18 @@ class ApplicantCvViewService:
                 "A CV view record already exists for this job, applicant, and viewer."
             )
 
-        return self.cv_repo.create_view(
-            job_id=job_id,
-            applicant_user_id=applicant_user_id,
-            viewer_user_id=viewer_user_id,
-            application=application,
-            view_count=view_count,
-            first_viewed_at=first_viewed_at,
-            last_viewed_at=last_viewed_at,
-        )
+        with transaction.atomic():
+            row = self.cv_repo.create_view(
+                job_id=job_id,
+                applicant_user_id=applicant_user_id,
+                viewer_user_id=viewer_user_id,
+                application=application,
+                view_count=view_count,
+                first_viewed_at=first_viewed_at,
+                last_viewed_at=last_viewed_at,
+            )
+            self._mark_application_in_review(application)
+        return row
 
     def update_cv_view_employer(
         self,

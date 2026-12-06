@@ -74,6 +74,7 @@ class JobApplicationAPITests(TestCase):
         self.assertEqual(data["external_user_surname"], "Doe")
         row = JobApplication.objects.get(pk=data["id"])
         self.assertEqual(row.external_user_email, "jane@example.com")
+        self.assertEqual(row.status, JobApplication.Status.APPLIED)
 
     def test_apply_accepts_camelcase_bff_fields(self):
         url = reverse("job_apply", kwargs={"job_id": self.job.id})
@@ -93,6 +94,124 @@ class JobApplicationAPITests(TestCase):
         self.assertEqual(data["external_user_email"], "camel@example.com")
         self.assertEqual(data["external_user_name"], "Camel")
         self.assertEqual(data["external_user_surname"], "Case")
+
+    def test_save_job_creates_saved_record_and_status_filter_returns_it(self):
+        external_job = Job.objects.create(
+            title="ATS Role",
+            company=self.company,
+            platform="greenhouse",
+            external_job_id="gh-save-123",
+            apply_url="https://boards.greenhouse.io/apply",
+            is_active=True,
+        )
+        response = self.client.post(
+            reverse("job_save", kwargs={"job_id": external_job.id}),
+            {"external_user_id": self.user_id},
+            format="json",
+            **_bff_headers(self.user_id),
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["data"]["status"], JobApplication.Status.SAVED)
+        row = JobApplication.objects.get(external_user_id=self.user_id, job=external_job)
+        self.assertIsNone(row.applied_at)
+
+        list_response = self.client.get(
+            reverse("user_applications"),
+            {"external_user_id": self.user_id, "status": "saved"},
+            **_bff_headers(self.user_id),
+        )
+        self.assertEqual(list_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(list_response.data["data"]["items"][0]["job_id"], external_job.id)
+
+    def test_apply_transitions_saved_in_app_job_to_applied(self):
+        save_response = self.client.post(
+            reverse("job_save", kwargs={"job_id": self.job.id}),
+            {"external_user_id": self.user_id},
+            format="json",
+            **_bff_headers(self.user_id),
+        )
+        self.assertEqual(save_response.status_code, status.HTTP_201_CREATED)
+
+        apply_response = self.client.post(
+            reverse("job_apply", kwargs={"job_id": self.job.id}),
+            {"external_user_id": self.user_id},
+            format="json",
+            **_bff_headers(self.user_id),
+        )
+        self.assertEqual(apply_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(apply_response.data["data"]["status"], JobApplication.Status.APPLIED)
+        self.assertIsNotNone(
+            JobApplication.objects.get(external_user_id=self.user_id, job=self.job).applied_at
+        )
+
+    def test_external_application_changes_to_applied_only_after_confirmation(self):
+        external_job = Job.objects.create(
+            title="ATS Role",
+            company=self.company,
+            platform="greenhouse",
+            external_job_id="gh-confirm-123",
+            apply_url="https://boards.greenhouse.io/apply",
+            is_active=True,
+        )
+        self.client.post(
+            reverse("job_save", kwargs={"job_id": external_job.id}),
+            {"external_user_id": self.user_id},
+            format="json",
+            **_bff_headers(self.user_id),
+        )
+        row = JobApplication.objects.get(external_user_id=self.user_id, job=external_job)
+        self.assertEqual(row.status, JobApplication.Status.SAVED)
+
+        response = self.client.post(
+            reverse("job_confirm_external_application", kwargs={"job_id": external_job.id}),
+            {"external_user_id": self.user_id},
+            format="json",
+            **_bff_headers(self.user_id),
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["data"]["status"], JobApplication.Status.APPLIED)
+        row.refresh_from_db()
+        self.assertIsNotNone(row.applied_at)
+
+    def test_external_confirmation_cannot_bypass_in_app_apply(self):
+        response = self.client.post(
+            reverse("job_confirm_external_application", kwargs={"job_id": self.job.id}),
+            {"external_user_id": self.user_id},
+            format="json",
+            **_bff_headers(self.user_id),
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(
+            JobApplication.objects.filter(external_user_id=self.user_id, job=self.job).exists()
+        )
+
+    def test_unsave_deletes_saved_row_but_not_an_application(self):
+        save_url = (
+            f"{reverse('job_save', kwargs={'job_id': self.job.id})}"
+            f"?external_user_id={self.user_id}"
+        )
+        self.client.post(
+            save_url,
+            {"external_user_id": self.user_id},
+            format="json",
+            **_bff_headers(self.user_id),
+        )
+        response = self.client.delete(save_url, **_bff_headers(self.user_id))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(
+            JobApplication.objects.filter(external_user_id=self.user_id, job=self.job).exists()
+        )
+
+        JobApplication.objects.create(
+            external_user_id=self.user_id,
+            job=self.job,
+            applied_at=timezone.now(),
+        )
+        response = self.client.delete(save_url, **_bff_headers(self.user_id))
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertTrue(
+            JobApplication.objects.filter(external_user_id=self.user_id, job=self.job).exists()
+        )
 
     def test_list_applications_includes_all_user_fields(self):
         JobApplication.objects.create(
@@ -193,3 +312,16 @@ class JobApplicationAPITests(TestCase):
         self.client.credentials(HTTP_X_EMPLOYER_KEY="test-employer-secret")
         response = self.client.get(url)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_saved_job_is_not_listed_as_an_employer_applicant(self):
+        JobApplication.objects.create(
+            external_user_id=self.other_user_id,
+            job=self.job,
+            applied_at=None,
+            status=JobApplication.Status.SAVED,
+        )
+        url = reverse("job_applicants", kwargs={"job_id": self.job.id})
+        self.client.credentials(HTTP_X_EMPLOYER_KEY="test-employer-secret")
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["data"]["items"], [])

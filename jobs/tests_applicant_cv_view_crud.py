@@ -81,6 +81,11 @@ class ApplicantCvViewCrudAPITests(TestCase):
                 applicant_user_id=other_applicant,
             ).exists()
         )
+        application = JobApplication.objects.get(
+            job=self.job,
+            external_user_id=other_applicant,
+        )
+        self.assertEqual(application.status, JobApplication.Status.IN_REVIEW)
 
     def test_employer_updates_cv_view(self):
         url = reverse(

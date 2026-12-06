@@ -55,11 +55,21 @@ OpenAPI: `/api/schema/` · Swagger: `/api/docs/` · ReDoc: `/api/redoc/`
 
 **Auth:** `X-Application-Key` + `external_user_id`. Envelope: `{ success, message, data }`.
 
+Application status values are `saved`, `applied`, `in_review`, `interview`, and `done`.
+Saving creates a `saved` row; applying changes it to `applied`; recording an employer
+CV view moves an `applied` application to `in_review` without regressing later statuses.
+Confirm external application submission only after the user confirms it. These endpoints
+require a trusted BFF; the browser must not receive the `X-Application-Key`.
+Saved-only rows have `applied_at: null`; use `created_at` to display when they were saved.
+
 | Methods | Path | Description |
 |---------|------|-------------|
+| POST, DELETE | `/api/jobs/{job_id}/save` | Save a job or remove a saved-only job. |
 | POST | `/api/jobs/{job_id}/apply` | Apply to employer job. |
+| POST | `/api/jobs/{job_id}/application/confirm-external` | Mark external apply as applied after user confirmation. |
 | DELETE | `/api/jobs/{job_id}/application` | Withdraw application. |
-| GET | `/api/users/me/applications` | My applications (includes `employer_viewed_cv`). |
+| GET | `/api/users/me/applications?status=saved` | List saved jobs; omit `status` to list all. Also supports `applied`, `in_review`, `interview`, `done`. |
+| GET | `/api/users/me/applications` | My applications (includes status and `employer_viewed_cv`). |
 | GET | `/api/jobs/{job_id}/applicants` | Recruiter applicants (`X-Employer-Key`). |
 
 ---

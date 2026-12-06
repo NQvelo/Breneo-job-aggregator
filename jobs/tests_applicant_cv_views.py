@@ -61,6 +61,8 @@ class JobApplicantCvViewAPITests(TestCase):
             viewer_user_id=self.employer_id,
         )
         self.assertEqual(row.view_count, 1)
+        self.application.refresh_from_db()
+        self.assertEqual(self.application.status, JobApplication.Status.IN_REVIEW)
 
     def test_repeat_view_increments_count(self):
         url = f"{self._record_url()}?external_user_id={self.employer_id}"
@@ -68,6 +70,16 @@ class JobApplicantCvViewAPITests(TestCase):
         self.client.post(url, HTTP_X_EMPLOYER_KEY="test-employer-secret")
         row = JobApplicantCvView.objects.get(job=self.job, applicant_user_id=self.applicant_id)
         self.assertEqual(row.view_count, 2)
+
+    def test_cv_view_does_not_regress_later_application_status(self):
+        self.application.status = JobApplication.Status.INTERVIEW
+        self.application.save(update_fields=["status"])
+        self.client.post(
+            f"{self._record_url()}?external_user_id={self.employer_id}",
+            HTTP_X_EMPLOYER_KEY="test-employer-secret",
+        )
+        self.application.refresh_from_db()
+        self.assertEqual(self.application.status, JobApplication.Status.INTERVIEW)
 
     def test_applicant_sees_employer_viewed_on_my_applications(self):
         self.client.post(

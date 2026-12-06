@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from django.db.models import QuerySet
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from ..applicant_profile import ApplicantProfile
@@ -32,6 +33,7 @@ class JobApplicationRepository:
         return (
             JobApplicationRepository.active_applications()
             .filter(external_user_id=user_id, job_id=job_id)
+            .exclude(status=JobApplication.Status.SAVED)
             .select_related("job", "job__company")
             .first()
         )
@@ -45,14 +47,24 @@ class JobApplicationRepository:
         )
 
     @staticmethod
-    def list_for_user(user_id: str, sort: str = "-applied_at") -> QuerySet[JobApplication]:
+    def list_for_user(
+        user_id: str,
+        sort: str = "-applied_at",
+        status: str | None = None,
+    ) -> QuerySet[JobApplication]:
         order = JobApplicationRepository.SORT_FIELDS.get(sort, "-applied_at")
-        return (
-            JobApplicationRepository.active_applications()
-            .filter(external_user_id=user_id)
-            .select_related("job", "job__company")
-            .order_by(order, "-id")
+        queryset = JobApplicationRepository.active_applications().filter(
+            external_user_id=user_id
+        ).select_related("job", "job__company")
+        if order in ("applied_at", "-applied_at"):
+            ordering = Coalesce("applied_at", "created_at")
+            ordering = ordering.desc() if order.startswith("-") else ordering.asc()
+        else:
+            ordering = order
+        queryset = (
+            queryset.order_by(ordering, "-id")
         )
+        return queryset.filter(status=status) if status else queryset
 
     @staticmethod
     def list_for_job(job_id: int, sort: str = "-applied_at") -> QuerySet[JobApplication]:
@@ -60,6 +72,7 @@ class JobApplicationRepository:
         return (
             JobApplicationRepository.active_applications()
             .filter(job_id=job_id)
+            .exclude(status=JobApplication.Status.SAVED)
             .select_related("job", "job__company")
             .order_by(order, "-id")
         )
@@ -68,7 +81,8 @@ class JobApplicationRepository:
     def create_application(
         profile: ApplicantProfile,
         job: Job,
-        applied_at=None,
+        *,
+        status: str = JobApplication.Status.APPLIED,
     ) -> JobApplication:
         kwargs = profile.as_create_kwargs()
         return JobApplication.objects.create(
@@ -77,19 +91,16 @@ class JobApplicationRepository:
             external_user_name=kwargs["external_user_name"],
             external_user_surname=kwargs["external_user_surname"],
             job=job,
-            applied_at=applied_at or timezone.now(),
-            status="applied",
+            applied_at=timezone.now() if status != JobApplication.Status.SAVED else None,
+            status=status,
         )
 
     @staticmethod
     def reactivate(application: JobApplication, profile: ApplicantProfile) -> JobApplication:
         application.withdrawn_at = None
-        application.status = "applied"
+        application.status = JobApplication.Status.APPLIED
         application.applied_at = timezone.now()
-        kwargs = profile.as_create_kwargs()
-        application.external_user_email = kwargs["external_user_email"] or application.external_user_email
-        application.external_user_name = kwargs["external_user_name"] or application.external_user_name
-        application.external_user_surname = kwargs["external_user_surname"] or application.external_user_surname
+        JobApplicationRepository._update_profile(application, profile)
         application.save(
             update_fields=[
                 "withdrawn_at",
@@ -102,6 +113,51 @@ class JobApplicationRepository:
             ]
         )
         return application
+
+    @staticmethod
+    def save_existing(application: JobApplication, profile: ApplicantProfile) -> JobApplication:
+        application.withdrawn_at = None
+        application.status = JobApplication.Status.SAVED
+        application.applied_at = None
+        JobApplicationRepository._update_profile(application, profile)
+        application.save(
+            update_fields=[
+                "withdrawn_at",
+                "status",
+                "applied_at",
+                "external_user_email",
+                "external_user_name",
+                "external_user_surname",
+                "updated_at",
+            ]
+        )
+        return application
+
+    @staticmethod
+    def mark_applied(application: JobApplication, profile: ApplicantProfile) -> JobApplication:
+        application.withdrawn_at = None
+        application.status = JobApplication.Status.APPLIED
+        application.applied_at = timezone.now()
+        JobApplicationRepository._update_profile(application, profile)
+        application.save(
+            update_fields=[
+                "withdrawn_at",
+                "status",
+                "applied_at",
+                "external_user_email",
+                "external_user_name",
+                "external_user_surname",
+                "updated_at",
+            ]
+        )
+        return application
+
+    @staticmethod
+    def _update_profile(application: JobApplication, profile: ApplicantProfile) -> None:
+        kwargs = profile.as_create_kwargs()
+        application.external_user_email = kwargs["external_user_email"] or application.external_user_email
+        application.external_user_name = kwargs["external_user_name"] or application.external_user_name
+        application.external_user_surname = kwargs["external_user_surname"] or application.external_user_surname
 
     @staticmethod
     def withdraw(application: JobApplication) -> JobApplication:

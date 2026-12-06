@@ -64,13 +64,6 @@ WORK_AUTH_CHOICES = [
     ("unknown", "Unknown"),
 ]
 
-APPLICATION_STATUS_CHOICES = [
-    ("applied", "Applied"),
-    ("reviewed", "Reviewed"),
-    ("rejected", "Rejected"),
-    ("accepted", "Accepted"),
-]
-
 
 class Industry(models.Model):
     """Canonical industry list for companies (managed in admin or via API)."""
@@ -246,6 +239,13 @@ class CompanyStaffMembership(models.Model):
 class JobApplication(models.Model):
     """Tracks which breneo-api users applied to which jobs."""
 
+    class Status(models.TextChoices):
+        SAVED = "saved", "Saved"
+        APPLIED = "applied", "Applied"
+        IN_REVIEW = "in_review", "In review"
+        INTERVIEW = "interview", "Interview"
+        DONE = "done", "Done"
+
     external_user_id = models.CharField(
         max_length=255,
         db_index=True,
@@ -273,11 +273,15 @@ class JobApplication(models.Model):
         on_delete=models.CASCADE,
         related_name="applications",
     )
-    applied_at = models.DateTimeField(help_text="When the user applied")
+    applied_at = models.DateTimeField(
+        blank=True,
+        null=True,
+        help_text="When the user applied; null while the job is only saved",
+    )
     status = models.CharField(
         max_length=20,
-        choices=APPLICATION_STATUS_CHOICES,
-        default="applied",
+        choices=Status.choices,
+        default=Status.APPLIED,
         blank=True,
     )
     withdrawn_at = models.DateTimeField(
