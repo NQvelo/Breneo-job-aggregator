@@ -20,6 +20,9 @@ def retire_source(apps, schema_editor):
     jobs.filter(is_active=True).exclude(
         platform__in=["employer", "jobs.ge", "hr.ge", "myjobs.ge", "jobs.ss.ge"]
     ).update(is_active=False)
+    # Drain deferred FK checks before AddConstraint alters jobs_job in this transaction.
+    if schema_editor.connection.vendor == "postgresql":
+        schema_editor.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
 
 class Migration(migrations.Migration):

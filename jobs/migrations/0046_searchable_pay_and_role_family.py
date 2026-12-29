@@ -9,6 +9,10 @@ def backfill(apps, schema_editor):
     from jobs.salary import salary_fields
 
     jobs = apps.get_model("jobs", "Job").objects.using(schema_editor.connection.alias)
+    # Django creates the new indexes on schema-editor exit. Don't leave deferred
+    # trigger events from the backfill queued when that DDL runs.
+    if schema_editor.connection.vendor == "postgresql":
+        schema_editor.execute("SET CONSTRAINTS ALL IMMEDIATE")
     last_id = 0
     while batch := list(jobs.filter(pk__gt=last_id).only(
         "pk", "title", "description", "salary", "raw", "seniority", "work_mode", "workplace_type",
