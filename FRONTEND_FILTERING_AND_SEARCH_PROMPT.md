@@ -4,7 +4,7 @@ Both `GET /api/search` and `GET /api/v1/jobs/` use the same filters and sort ord
 
 ## Publication and matching
 
-A job with fewer than five distinct normalized required skills remains visible in search and matching. Keep confirmed skills searchable. When `skills_percent` is `null`, omit the skill indicator. A numeric `0` is a measured mismatch and should remain distinct. Keep the server's `match_percent`. Experience contributes up to 30 points and industry up to 20, with the existing language adjustment. Jobs with five or more required skills can also earn up to 50 skill points. This threshold applies to the job, regardless of the size of the candidate profile.
+A job with fewer than five distinct normalized required skills remains visible in search and matching. Keep confirmed skills searchable. When `skills_percent` is `null`, omit the skill indicator. A numeric `0` is a measured mismatch and should remain distinct. Keep the server's `match_percent`. The server weights skills, profession, experience and industry at 35/30/21/14 and redistributes missing weights when skills or profession can be compared. Hide null components, including `profession_percent`. Recommendations require a professional or skill match and a minimum total of 35%. The five-skill threshold applies to the job. An empty user skill list leaves the skills component unknown.
 
 ## Filters
 

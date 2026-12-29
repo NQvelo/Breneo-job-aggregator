@@ -96,7 +96,18 @@ If a run is still active when the next one is due, Railway skips the new run.
      are summarized on the next runs (the first backlog of several thousand jobs takes several days).
    - The run also stops after 10 failed calls in a row (bad key, removed model). `--force` regenerates everything.
 7. `refresh_job_matches` then re-ranks every stored user snapshot against today's catalog and **adds**
-   newly matching jobs to that user's list. Older matches stay. Users appear here after breneo-api has
+   newly matching jobs to that user's list. Older matches stay while they still qualify. Run
+   the aggregator migrations through `0048_candidate_job_views` before serving the new code.
+   Deploy the aggregator first, then the authenticated view route in breneo-api and the detail-page
+   event in breneoapp. Existing saves and applications are read directly. The same daily command
+   expires detail-view rows after 90 days. No additional worker or external model is required.
+   Scoring and refresh use only local fields and the bilingual role catalog, even when the AI
+   quota has been exhausted. The normal `AI_ONLY_LISTINGS` visibility rule still applies.
+   To include pending imports, use `AI_ONLY_LISTINGS=0` on **both** web and cron services.
+   This also makes those imports visible in public search. Leave the default enabled if the
+   public catalog must only include AI-reviewed imports. Neither mode spends tokens on matching.
+   Existing profiles receive their current or latest job title on the next request from the updated
+   breneo-api. Users appear here after breneo-api has
    called `POST /internal/job-matches` at least once (the snapshot is saved on that call). The list
    endpoint itself also appends new jobs the first time it is called on a new Georgia calendar day.
 

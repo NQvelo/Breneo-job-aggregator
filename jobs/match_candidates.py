@@ -1,24 +1,25 @@
-"""
-Indexed candidate read for per-user job matching.
-
-The database returns at most 300 active jobs. Scoring happens in memory on
-that page only. skills_required is GIN-indexed on PostgreSQL; seniority is
-btree-indexed. This module never iterates the jobs table.
-"""
+"""Filter in SQL, stream lean scoring rows and materialize only the winning cards."""
 
 from __future__ import annotations
 
+from heapq import nlargest
+from itertools import islice
+
 from django.db import connections
-from django.db.models import BooleanField, F, Q
+from django.db.models import BooleanField, Q
 from django.db.models.expressions import RawSQL
 
 from .job_search import apply_search
 from .location_resolver import georgia_country_jobs_q
-from .match_score import SENIORITY_RANK
+from .match_score import SENIORITY_RANK, score_job
 from .applied_jobs import active_applied_job_ids
 from .models import Job, scorable_skills_q, visible_jobs_q
 
-CANDIDATE_CAP = 300
+_SCORE_FIELDS = (
+    "id", "posted_at", "title", "role_category", "role_family", "skills_required",
+    "seniority", "min_years_experience", "industry_tags", "languages_required",
+    "work_mode", "salary_max", "salary_currency", "salary_period",
+)
 
 _CARD_FIELDS = (
     "id",
@@ -86,13 +87,6 @@ def candidate_jobs(
     user_skills: list[str],
     user_id: str | None = None,
 ):
-    """
-    Active jobs in scope, capped at 300, newest posted first.
-
-    Seniority: within one level of the user, or null. Skipped when the user
-    seniority is unknown. Skill overlap is required only for scorable jobs when the user has skills.
-    Jobs the user has already applied to are omitted.
-    """
     if scope == "georgia":
         qs = Job.objects.filter(georgia_country_jobs_q())
     elif scope == "worldwide":
@@ -100,12 +94,7 @@ def candidate_jobs(
     else:
         raise ValueError("scope must be georgia or worldwide")
     qs = _exclude_applied(qs.filter(visible_jobs_q()), user_id)
-    qs = _apply_match_window(qs, user_seniority, user_skills)
-    return (
-        qs.select_related("company")
-        .only(*_CARD_FIELDS)
-        .order_by(F("posted_at").desc(nulls_last=True), "-id")[:CANDIDATE_CAP]
-    )
+    return _apply_match_window(qs, user_seniority, user_skills).order_by()
 
 
 def _apply_match_window(qs, user_seniority: str, user_skills: list[str]):
@@ -128,16 +117,38 @@ def search_candidate_jobs(
     filters: dict,
     user_id: str | None = None,
 ):
-    """
-    Active jobs in both scopes that match the search filters and the user's
-    skill and seniority window. Each scope is capped at 300, then scored by the caller.
-    Jobs the user has already applied to are omitted.
-    """
     base = _exclude_applied(Job.objects.filter(visible_jobs_q()), user_id)
     base = _apply_match_window(base, user_seniority, user_skills)
     ordered, _ = apply_search(base, filters)
-    georgia = georgia_country_jobs_q()
-    local = ordered.filter(georgia).values("pk")[:CANDIDATE_CAP]
-    international = ordered.exclude(georgia).values("pk")[:CANDIDATE_CAP]
-    return (ordered.filter(Q(pk__in=local) | Q(pk__in=international))
-            .select_related("company").only(*_CARD_FIELDS))
+    return ordered.order_by() if filters["sort"] == "relevance" else ordered
+
+
+def rank_key(job, score):
+    posted = job.posted_at.timestamp() if job.posted_at else float("-inf")
+    return score.match_percent, score.affinity, posted, job.id
+
+
+def ranked_scores(qs, snapshot, limit, *, search_sort=None, keep_ids=()):
+    """Preserve explicit search ordering. Relevance considers every eligible row."""
+    retained = {}
+
+    def scored():
+        for job in qs.values_list(*_SCORE_FIELDS, named=True).iterator(chunk_size=500):
+            score = score_job(job, snapshot)
+            if search_sort is None and not score.recommendable:
+                continue
+            if search_sort and score.match_percent == 0 and score.skills_percent is not None:
+                continue
+            if job.id in keep_ids:
+                retained[job.id] = score
+            yield rank_key(job, score), score
+
+    if search_sort in (None, "relevance"):
+        rows = nlargest(limit, scored(), key=lambda row: row[0])
+    else:
+        rows = islice(scored(), limit)
+    return {key[-1]: score for key, score in rows} | retained
+
+
+def match_cards(queryset):
+    return queryset.select_related("company").only(*_CARD_FIELDS)

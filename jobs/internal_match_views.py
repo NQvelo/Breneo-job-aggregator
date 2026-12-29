@@ -3,17 +3,15 @@ Internal match API for breneo-api. Shared secret header, never the browser.
 
 POST /internal/job-matches
 POST /internal/job-matches/one
+POST /internal/job-matches/search
+POST /internal/job-matches/view
 """
 
 from __future__ import annotations
 
-import hashlib
 import hmac
-import json
 
 from django.conf import settings
-from django.core.cache import cache
-from django.db.models import Q
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from drf_spectacular.utils import extend_schema
@@ -22,14 +20,13 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .applied_jobs import applied_jobs_version
-from .match_candidates import _CARD_FIELDS, search_candidate_jobs
+from .match_behavior import personalize, record_view
+from .match_candidates import match_cards, ranked_scores, search_candidate_jobs
 from .job_search import read_filters
 from .match_score import SnapshotError, parse_snapshot, score_job
-from .models import Job, scorable_skills_q, visible_jobs_q
-from .user_match_store import matches_for_request, ranked_scored
+from .models import Job, visible_jobs_q
+from .user_match_store import matches_for_request
 
-MATCH_CACHE_TTL_SECONDS = 15 * 60
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -144,17 +141,13 @@ def job_match_payload(job, score, request=None) -> dict:
         "work_mode": job.work_mode or None,
         "workplace_type": job.workplace_type or None,
         "match_percent": score.match_percent,
+        "base_match_percent": score.base_match_percent,
+        "behavior_bonus": score.behavior_bonus,
+        "profession_percent": score.profession_percent,
         "skills_percent": score.skills_percent,
         "experience_percent": score.experience_percent,
         "industry_percent": score.industry_percent,
     }
-
-
-def _ranked_jobs(scope: str, snapshot, limit: int, request=None) -> list[dict]:
-    return [
-        job_match_payload(job, score, request)
-        for _percent, _posted, _job_id, job, score in ranked_scored(scope, snapshot, limit)
-    ]
 
 
 class InternalMatchView(APIView):
@@ -196,11 +189,10 @@ class JobMatchOneView(InternalMatchView):
         except SnapshotError as exc:
             return Response({"error": str(exc)}, status=400, headers=_NO_STORE)
         try:
-            job = (Job.objects.filter(visible_jobs_q()).select_related("company")
-                   .only(*_CARD_FIELDS).get(pk=job_id))
+            job = match_cards(Job.objects.filter(visible_jobs_q())).get(pk=job_id)
         except Job.DoesNotExist:
             return Response({"error": "Job not found."}, status=404, headers=_NO_STORE)
-        return Response(job_match_payload(job, score_job(job, snapshot), request), headers=_NO_STORE)
+        return Response(job_match_payload(job, score_job(job, personalize(snapshot)), request), headers=_NO_STORE)
 
 
 def _search_filters(body: dict) -> dict:
@@ -221,21 +213,6 @@ def _search_filters(body: dict) -> dict:
     return read_filters(params)
 
 
-def _search_cache_key(user_id: str, profile_version: str, filters: dict, limit: int) -> str:
-    raw = json.dumps(
-        {
-            "userId": user_id,
-            "profileVersion": profile_version,
-            "filters": filters,
-            "limit": limit,
-            "appliedVersion": applied_jobs_version(user_id),
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode()
-    return "jobmatch:v4:search:" + hashlib.sha256(raw).hexdigest()
-
-
 @method_decorator(never_cache, name="dispatch")
 class JobMatchSearchView(InternalMatchView):
     """Keep jobs without a skill score even when no other component yields points."""
@@ -251,31 +228,31 @@ class JobMatchSearchView(InternalMatchView):
             return Response({"error": "limit must be at most 300."}, status=400, headers=_NO_STORE)
 
         filters = _search_filters(body if body is snapshot_payload else {**snapshot_payload, **body})
-        key = _search_cache_key(snapshot.user_id, snapshot.profile_version, filters, limit)
-        cacheable = filters["date_posted"] == "all" and not filters["recent"]
-        cached = cache.get(key) if cacheable else None
-        if cached:
-            # An edit may add or remove the skills component during the cache lifetime.
-            scored = [row["id"] for row in cached if row["skills_percent"] is not None]
-            unscored = [row["id"] for row in cached if row["skills_percent"] is None]
-            same_status = ((Q(pk__in=scored) & scorable_skills_q())
-                           | (Q(pk__in=unscored) & ~scorable_skills_q()))
-            if Job.objects.filter(visible_jobs_q(), same_status).count() == len(cached):
-                return Response(cached, headers=_NO_STORE)
-
-        ranked = []
-        for job in search_candidate_jobs(
+        candidates = search_candidate_jobs(
             snapshot.seniority, snapshot.skills, filters, snapshot.user_id
-        ):
-            score = score_job(job, snapshot)
-            if score.match_percent <= 0 and score.skills_percent is not None:
-                continue
-            posted = job.posted_at
-            posted_key = posted.timestamp() if posted is not None else float("-inf")
-            ranked.append((score.match_percent, posted_key, job.id, job_match_payload(job, score, request)))
-        if filters["sort"] == "relevance":
-            ranked.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
-        payload = [item[3] for item in ranked[:limit]]
-        if cacheable:
-            cache.set(key, payload, MATCH_CACHE_TTL_SECONDS)
+        )
+        scores = ranked_scores(candidates, personalize(snapshot), limit, search_sort=filters["sort"])
+        jobs = match_cards(candidates.filter(pk__in=scores)).in_bulk()
+        payload = [
+            job_match_payload(jobs[pk], score, request)
+            for pk, score in scores.items() if pk in jobs
+        ]
         return Response(payload, headers=_NO_STORE)
+
+
+@method_decorator(never_cache, name="dispatch")
+class RecordJobView(InternalMatchView):
+    """Explicit candidate visit. Fetching a score or card never records a view."""
+
+    @extend_schema(exclude=True)
+    def post(self, request):
+        data = request.data
+        user_id = data.get("userId") if isinstance(data, dict) else None
+        if not isinstance(user_id, str) or not 0 < len(user_id.strip()) <= 255:
+            return Response({"error": "Invalid userId."}, status=400, headers=_NO_STORE)
+        job_id = data.get("jobId")
+        if type(job_id) is not int or not 0 < job_id < 2**63:
+            return Response({"error": "Invalid jobId."}, status=400, headers=_NO_STORE)
+        if not Job.objects.filter(visible_jobs_q(), pk=job_id).exists():
+            return Response({"error": "Job not found."}, status=404, headers=_NO_STORE)
+        return Response({"recorded": record_view(user_id.strip(), job_id)}, headers=_NO_STORE)

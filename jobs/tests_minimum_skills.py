@@ -89,15 +89,15 @@ class MinimumSkillsTests(TestCase):
         job.save()
         self.assertEqual(self.post("/one", jobId=job.pk).data["skills_percent"], 20)
 
-    def test_no_overlap_or_zero_total_does_not_hide_unscored_jobs(self):
+    def test_unscored_jobs_stay_searchable_without_becoming_recommendations(self):
         short = self.job("no-overlap", ["Go", "Rust"])
         empty = self.job("zero", [])
         Job.objects.filter(pk=empty.pk).update(seniority=None)
         self.job("unrelated", ["Go", "Rust", "C++", "Ruby", "Docker"])
-        for path in ("", "/search"):
-            rows = self.post(path).data
-            self.assertEqual({row["id"]: (row["match_percent"], row["skills_percent"]) for row in rows},
-                             {short.pk: (30, None), empty.pk: (0, None)})
+        self.assertEqual(self.post().data, [])
+        rows = self.post("/search").data
+        self.assertEqual({row["id"]: (row["match_percent"], row["skills_percent"]) for row in rows},
+                         {short.pk: (21, None), empty.pk: (0, None)})
         self.assertEqual(self.post("/one", jobId=empty.pk).data["match_percent"], 0)
 
     @patch.dict("os.environ", {"EMPLOYER_POST_SECRET": "test-editor"})
@@ -127,13 +127,13 @@ class MinimumSkillsTests(TestCase):
         job.save()
         self.assertTrue(Job.objects.filter(visible_jobs_q()).exists())
 
-    def test_cached_search_stored_list_and_single_score_drop_only_skill_points(self):
+    def test_search_stored_list_and_single_score_redistribute_skill_weight(self):
         job = self.job("cached", FIVE)
-        for skills, expected in [(FIVE, (40, 20)), (FIVE[:4], (30, None)), (FIVE, (40, 20))]:
+        for skills, expected in [(FIVE, (67, 20)), (FIVE[:4], (100, None)), (FIVE, (67, 20))]:
             job.skills_required = skills
             job.save(update_fields=["skills_required"])
             for path in ("", "/search", "/one"):
-                response = self.post(path, jobId=job.pk)
+                response = self.post(path, jobId=job.pk, profession="Backend Developer")
                 row = response.data if path == "/one" else response.data[0]
                 self.assertEqual(row["id"], job.pk)
                 self.assertEqual((row["match_percent"], row["skills_percent"]), expected)
@@ -150,3 +150,25 @@ class MinimumSkillsTests(TestCase):
         self.assertEqual(provider.call_count, 1)
         self.assertIn("1 without a skill score", output.getvalue())
         self.assertTrue(Job.objects.filter(visible_jobs_q()).exists())
+
+    @override_settings(GROQ_API_KEY="test", GEMINI_API_KEY="")
+    def test_quota_exhaustion_respects_visibility_and_does_not_retry_on_match(self):
+        from .ai_job_enrichment import AIQuotaExhausted
+
+        job = self.job("pending", FIVE, "greenhouse", DESCRIPTION)
+        output = StringIO()
+        with patch("jobs.management.commands.enrich_jobs_ai.summarize_job_with_ai",
+                   side_effect=AIQuotaExhausted) as provider:
+            call_command("enrich_jobs_ai", stdout=output)
+            self.assertIn("quota used up", output.getvalue())
+            self.assertEqual(self.post(profession="Backend Engineer").data, [])
+            with override_settings(AI_ONLY_LISTINGS=False):
+                call_command("refresh_job_matches", stdout=output)
+                for path in ("", "/search", "/one"):
+                    result = self.post(path, profession="Backend Engineer", jobId=job.id).data
+                    row = result if path == "/one" else result[0]
+                    self.assertEqual(row["id"], job.id)
+                    self.assertEqual(row["profession_percent"], 100)
+            self.assertEqual(self.post(profession="Backend Engineer").data, [])
+            self.assertEqual(provider.call_count, 1)
+            self.assertTrue(Job.objects.filter(pk=job.pk).filter(ai_pending_q()).exists())

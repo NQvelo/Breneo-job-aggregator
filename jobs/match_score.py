@@ -1,25 +1,19 @@
-"""
-Job match score. One integer, 0–100, for a list row and for a single job.
-
-Ported from breneoapp:
-- src/utils/displayedJobMatch.ts (`matchJobAsShownOnJobPost`)
-- src/services/matching.ts (`matchJobToUser`, `computeExpLevelMatch`, language gate)
-- src/services/industry/computeIndustryMatch.ts
-- src/services/industry/industry_taxonomy.ts (`INDUSTRY_SYNONYMS`, `INDUSTRY_RELATED`, `parseIndustryTags`)
-
-Skill percent is required-skill coverage only. Preferred skills and tech stack
-are ignored. A null ring is returned as null and counted as 0 in the overall
-number, which is what the app does when it passes `percent ?? 0`.
-"""
+"""Deterministic scoring of stored job fields. Missing evidence is distinct from a mismatch."""
 
 from __future__ import annotations
 
 import math
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
+from .match_roles import DISTANT_SPECIALTY_PERCENT, Role, profession_percent, profile_role
 from .skill_variants import MIN_REQUIRED_SKILLS, normalize_skill_list, required_skills
 
+if TYPE_CHECKING:
+    from .match_behavior import Preferences
+
+MIN_RECOMMENDATION_PERCENT = 35
 SENIORITY_LEVELS = ("intern", "junior", "mid", "senior", "lead")
 SENIORITY_RANK = {level: index for index, level in enumerate(SENIORITY_LEVELS)}
 USER_SENIORITY = SENIORITY_RANK.keys() | {"unknown"}
@@ -131,6 +125,13 @@ class UserSnapshot:
     years_experience_total: float | None
     industry_years: dict[str, float]
     languages: list[str]
+    profession: str
+    role: Role
+    preferred_work_modes: list[str]
+    minimum_salary: float | None
+    preferred_currency: str
+    preferred_period: str
+    preferences: Preferences | None = None
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,24 @@ class MatchScore:
     skills_percent: int | None
     experience_percent: int | None
     industry_percent: int | None
+    profession_percent: int | None
+    behavior_bonus: int = 0
+    affinity: float = 0
+
+    @property
+    def base_match_percent(self):
+        return self.match_percent - self.behavior_bonus
+
+    @property
+    def recommendable(self):
+        # Personalization never promotes a job past an eligibility threshold.
+        return (
+            self.base_match_percent >= MIN_RECOMMENDATION_PERCENT
+            and self.profession_percent != 0
+            and max(self.profession_percent or 0, self.skills_percent or 0) > 0
+            and (self.profession_percent != DISTANT_SPECIALTY_PERCENT
+                 or (self.skills_percent or 0) >= MIN_RECOMMENDATION_PERCENT)
+        )
 
 
 class SnapshotError(ValueError):
@@ -150,7 +169,18 @@ def _optional_number(value, field: str) -> float | None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise SnapshotError(f"{field} must be a number or null")
+    if not math.isfinite(value) or value < 0:
+        raise SnapshotError(f"{field} must be a finite non-negative number")
     return float(value)
+
+
+def _text(payload, field, alias):
+    value = payload.get(field, payload.get(alias))
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise SnapshotError(f"{field} must be a string")
+    return " ".join(value.split())
 
 
 def _string_list(value, field: str) -> list[str]:
@@ -172,9 +202,11 @@ def parse_snapshot(payload: dict) -> UserSnapshot:
         raise SnapshotError("profileVersion is required")
 
     seniority_raw = payload.get("seniority", "unknown")
+    if seniority_raw is None:
+        seniority_raw = "unknown"
     if not isinstance(seniority_raw, str):
         raise SnapshotError("seniority must be a string")
-    seniority = seniority_raw.lower().strip()
+    seniority = seniority_raw.lower().strip() or "unknown"
     if seniority not in USER_SENIORITY:
         raise SnapshotError("seniority must be intern, junior, mid, senior, lead, or unknown")
 
@@ -193,24 +225,43 @@ def parse_snapshot(payload: dict) -> UserSnapshot:
             raise SnapshotError("industryYears values must be numbers")
         if years <= 0:
             continue
-        key = tag.strip().lower()
+        key = " ".join(tag.lower().split())
+        key = INDUSTRY_SYNONYMS.get(key, key)
         if not key:
             continue
         industry_years[key] = industry_years.get(key, 0.0) + float(years)
 
+    skills = sorted(normalize_skill_list(_string_list(payload.get("skills"), "skills")))
+    profession = _text(payload, "profession", "jobTitle")
+    modes = _string_list(payload.get("preferredWorkModes", payload.get("preferred_work_modes")), "preferredWorkModes")
+    modes = sorted({m.lower().replace("-", "").replace(" ", "") for m in modes})
+    if set(modes) - {"remote", "onsite", "hybrid"}:
+        raise SnapshotError("preferredWorkModes must contain remote, onsite or hybrid")
+    minimum = _optional_number(payload.get("minimumSalary", payload.get("minimum_salary")), "minimumSalary")
+    currency = _text(payload, "preferredSalaryCurrency", "preferred_salary_currency").upper()
+    period = _text(payload, "preferredSalaryPeriod", "preferred_salary_period").lower()
+    if minimum and (not re.fullmatch("[A-Z]{3}", currency) or period not in {"hour", "day", "week", "month", "year"}):
+        raise SnapshotError("minimumSalary requires preferredSalaryCurrency and preferredSalaryPeriod")
+
     return UserSnapshot(
         user_id=user_id.strip(),
         profile_version=profile_version.strip(),
-        skills=normalize_skill_list(_string_list(payload.get("skills", []), "skills")),
+        skills=skills,
+        profession=profession,
+        role=profile_role(profession, skills),
+        preferred_work_modes=modes,
+        minimum_salary=minimum,
+        preferred_currency=currency,
+        preferred_period=period,
         seniority=seniority,
         years_experience_total=_optional_number(payload.get(years_key), "yearsExperienceTotal"),
         industry_years=industry_years,
-        languages=_string_list(payload.get("languages", []), "languages"),
+        languages=sorted({v.strip() for v in _string_list(payload.get("languages"), "languages") if v.strip()}),
     )
 
 
 def _skills_percent(required: list[str], user_skills: list[str]) -> int | None:
-    if len(required) < MIN_REQUIRED_SKILLS:
+    if not user_skills or len(required) < MIN_REQUIRED_SKILLS:
         return None
     user_set = set(user_skills)
     matched = sum(1 for skill in required if skill in user_set)
@@ -226,21 +277,14 @@ def _experience_percent(
     seniority_component = None
     job_rank = SENIORITY_RANK.get(job_seniority) if job_seniority else None
     user_rank = SENIORITY_RANK.get(user_seniority) if user_seniority != "unknown" else None
-    if job_rank is not None:
-        if user_rank is None:
-            seniority_component = 0.5
+    if job_rank is not None and user_rank is not None:
+        diff = user_rank - job_rank
+        if diff == 0:
+            seniority_component = 1.0
+        elif diff > 0:
+            seniority_component = 0.85 if diff == 1 else 0.75
         else:
-            diff = user_rank - job_rank
-            if diff == 0:
-                seniority_component = 1.0
-            elif diff == 1:
-                seniority_component = 0.85
-            elif diff >= 2:
-                seniority_component = 0.75
-            elif diff == -1:
-                seniority_component = 0.55
-            else:
-                seniority_component = 0.25
+            seniority_component = 0.55 if diff == -1 else 0.25
 
     years_component = None
     if job_years is not None and user_years is not None:
@@ -289,9 +333,9 @@ def _clamp(value: float, low: float, high: float) -> float:
 
 
 def compute_industry_percent(job_tags: list[str], user_years: dict[str, float]) -> int | None:
-    """computeIndustryMatch percent. No tags → null. Tags and no years → 0."""
+    """Only compare industries when both parties provide information."""
     tags = [tag for tag in job_tags if tag]
-    if not tags:
+    if not tags or not user_years:
         return None
     total = 0.0
     for tag in tags:
@@ -342,7 +386,7 @@ def _parse_language_level(value: str) -> tuple[str, str]:
     match = _LANGUAGE_RE.match(text)
     if match:
         return match.group(1).strip().lower(), match.group(2).lower()
-    return text.lower(), "native"
+    return text.lower().removesuffix(" (proficiency not specified)"), ""
 
 
 def _language_missing(required, user_languages: list[str]) -> bool:
@@ -356,15 +400,15 @@ def _language_missing(required, user_languages: list[str]) -> bool:
         existing = best.get(lang)
         if existing is None or _cefr_index(level) > _cefr_index(existing):
             best[lang] = level
+    if not best:
+        return False
     for raw in required:
         if not isinstance(raw, str) or not raw.strip():
             continue
         lang, level = _parse_language_level(raw)
         user_level = best.get(lang)
         required_index = _cefr_index(level)
-        if required_index == -1:
-            continue
-        if user_level is None or _cefr_index(user_level) < required_index:
+        if user_level is None or (user_level and _cefr_index(user_level) < required_index):
             return True
     return False
 
@@ -385,14 +429,36 @@ def score_job(job, snapshot: UserSnapshot) -> MatchScore:
         snapshot.years_experience_total,
     )
     industry = _industry_percent(getattr(job, "industry_tags", None), snapshot.industry_years)
-    overall = (0.5 * (skills or 0) / 100) + (0.3 * (experience or 0) / 100) + (0.2 * (industry or 0) / 100)
-    overall *= 100
+    profession = profession_percent(job, snapshot.role, snapshot.profession)
+    # Keep the original 50:30:20 ratio when no profession is comparable.
+    components = ((30, profession), (35, skills), (21, experience), (14, industry))
+    weight = sum(w for w, value in components if value is not None)
+    points = sum(w * value for w, value in components if value is not None)
+    # Secondary signals alone cannot justify a perfect match in search/detail.
+    # Leave their original point values intact until a primary signal is available.
+    if profession is None and skills is None:
+        weight = 100
+    overall = points / weight
+    multiplier = 1.0
+
     if _language_missing(getattr(job, "languages_required", None), snapshot.languages):
-        overall *= 0.75
-    overall = max(0.0, min(100.0, overall))
-    return MatchScore(
-        match_percent=js_round(overall),
-        skills_percent=skills,
-        experience_percent=experience,
-        industry_percent=industry,
-    )
+        multiplier *= 0.75
+    mode = getattr(job, "work_mode", None)
+    if (snapshot.preferred_work_modes and mode in {"remote", "hybrid", "onsite"}
+            and mode not in snapshot.preferred_work_modes):
+        multiplier *= 0.9
+    # A lower bound alone cannot prove the employer's maximum is too low.
+    maximum = getattr(job, "salary_max", None)
+    if (snapshot.minimum_salary and maximum is not None
+            and getattr(job, "salary_currency", None) == snapshot.preferred_currency
+            and getattr(job, "salary_period", None) == snapshot.preferred_period
+            and maximum < snapshot.minimum_salary):
+        multiplier *= 0.9
+
+    base = MatchScore(js_round(overall * multiplier), skills, experience, industry, profession)
+    if not snapshot.preferences or not base.recommendable:
+        return base
+    affinity = snapshot.preferences.affinity(job)
+    adjusted = js_round(min(100, overall + affinity) * multiplier)
+    return MatchScore(adjusted, skills, experience, industry, profession,
+                      behavior_bonus=adjusted - base.match_percent, affinity=affinity)

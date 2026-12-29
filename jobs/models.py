@@ -244,6 +244,20 @@ class CompanyStaffMembership(models.Model):
         return f"{self.company_id}:{self.external_user_id}"
 
 
+class JobDetailView(models.Model):
+    """One latest day per candidate and vacancy. No browsing log or personal contact data."""
+
+    user_id = models.CharField(max_length=255)
+    job = models.ForeignKey("Job", on_delete=models.CASCADE, related_name="candidate_views")
+    viewed_on = models.DateField(db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user_id", "job"], name="uniq_candidate_job_view"),
+        ]
+        indexes = [models.Index(fields=["user_id", "-viewed_on"])]
+
+
 class JobApplication(models.Model):
     """Tracks which breneo-api users applied to which jobs."""
 
@@ -921,6 +935,7 @@ class UserJobMatch(models.Model):
     scope = models.CharField(max_length=16, choices=MATCH_SCOPE_CHOICES)
     job = models.ForeignKey(Job, on_delete=models.CASCADE, related_name="user_matches")
     match_percent = models.PositiveSmallIntegerField()
+    profession_percent = models.PositiveSmallIntegerField(null=True, blank=True)
     skills_percent = models.PositiveSmallIntegerField(null=True, blank=True)
     experience_percent = models.PositiveSmallIntegerField(null=True, blank=True)
     industry_percent = models.PositiveSmallIntegerField(null=True, blank=True)

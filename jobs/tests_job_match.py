@@ -63,7 +63,7 @@ class SkillAndScoreTests(TestCase):
         self.assertEqual(first.industry_percent, 100)
         self.assertEqual(first.match_percent, 50)
 
-    def test_null_rings_count_as_zero_and_stay_null(self):
+    def test_no_evidence_returns_zero_and_null_components(self):
         job = _card(skills_required=[], seniority=None, min_years_experience=None, industry_tags="", languages_required=[])
         score = score_job(job, parse_snapshot(_snapshot(skills=["Python"], seniority="unknown", yearsExperienceTotal=None, industryYears={}, languages=[])))
         self.assertIsNone(score.skills_percent)
@@ -86,7 +86,7 @@ class SkillAndScoreTests(TestCase):
         self.assertEqual(score_job(_card(seniority="lead", min_years_experience=None, industry_tags="", skills_required=["python"]), snapshot).experience_percent, 55)
         self.assertEqual(score_job(_card(seniority="lead", min_years_experience=None, industry_tags="", skills_required=["python"]), parse_snapshot(_snapshot(skills=[], seniority="intern", yearsExperienceTotal=None, industryYears={}, languages=[]))).experience_percent, 25)
         unknown = parse_snapshot(_snapshot(skills=[], seniority="unknown", yearsExperienceTotal=None, industryYears={}, languages=[]))
-        self.assertEqual(score_job(_card(seniority="mid", min_years_experience=None, industry_tags="", skills_required=["python"]), unknown).experience_percent, 50)
+        self.assertIsNone(score_job(_card(seniority="mid", min_years_experience=None, industry_tags="", skills_required=["python"]), unknown).experience_percent)
         self.assertIsNone(score_job(_card(seniority=None, min_years_experience=None, industry_tags="", skills_required=["python"]), snapshot).experience_percent)
 
     def test_years_and_seniority_blend(self):
@@ -113,9 +113,9 @@ class SkillAndScoreTests(TestCase):
         self.assertEqual(exact.industry_percent, 100)
         self.assertEqual(related.industry_percent, 70)
         self.assertIsNone(none.industry_percent)
-        self.assertEqual(no_years.industry_percent, 0)
+        self.assertIsNone(no_years.industry_percent)
 
-    def test_finance_synonym_on_the_job_only(self):
+    def test_finance_synonym_on_the_job(self):
         user = parse_snapshot(_snapshot(skills=[], seniority="unknown", yearsExperienceTotal=None, industryYears={"fintech": 1}, languages=[]))
         score = score_job(_card(industry_tags="finance", skills_required=[], seniority=None), user)
         self.assertEqual(score.industry_percent, 100)
@@ -127,8 +127,8 @@ class SkillAndScoreTests(TestCase):
         full = score_job(job, parse_snapshot(base))
         docked = score_job(job, parse_snapshot(penalized))
         self.assertEqual(full.skills_percent, docked.skills_percent)
-        self.assertEqual(full.match_percent, 80)
-        self.assertEqual(docked.match_percent, 60)
+        self.assertEqual(full.match_percent, 100)
+        self.assertEqual(docked.match_percent, 75)
 
 
 def _card(**overrides):
@@ -319,7 +319,7 @@ class InternalMatchApiTests(TestCase):
         self.assertEqual(single.data["experience_percent"], row["experience_percent"])
         self.assertEqual(single.data["industry_percent"], row["industry_percent"])
 
-    def test_candidate_filters_sort_and_sql_limit(self):
+    def test_candidate_filters_sort_and_minimum_score(self):
         older = self._job("older", seniority="mid", posted_at=self.now - timedelta(days=3))
         newer_weaker = self._job("weaker", seniority="junior", posted_at=self.now)
         self._job("lead", seniority="lead", posted_at=self.now)
@@ -343,10 +343,11 @@ class InternalMatchApiTests(TestCase):
             response = self._post("/internal/job-matches", body)
         self.assertEqual(response.status_code, 200)
         ids = [row["id"] for row in response.data]
-        self.assertEqual(ids, [older.id, newer_weaker.id, open_level.id])
+        self.assertEqual(ids, [older.id, newer_weaker.id])
+        self.assertNotIn(open_level.id, ids)  # Only 1/5 skills and no other evidence.
         self.assertGreater(response.data[0]["match_percent"], response.data[-1]["match_percent"])
         job_sql = [query["sql"] for query in ctx.captured_queries if "jobs_job" in query["sql"]]
-        self.assertTrue(any("LIMIT" in sql.upper() for sql in job_sql))
+        self.assertTrue(job_sql)
         self.assertTrue(all('"description"' not in sql for sql in job_sql))
 
     def test_unknown_seniority_skips_the_level_filter_but_keeps_the_skill(self):
@@ -355,7 +356,7 @@ class InternalMatchApiTests(TestCase):
         body = {
             "userId": "user-1",
             "profileVersion": "v2",
-            "skills": ["Python"],
+            "skills": ["Python", "Django"],
             "seniority": "unknown",
             "yearsExperienceTotal": None,
             "industryYears": {},
@@ -367,12 +368,13 @@ class InternalMatchApiTests(TestCase):
         self.assertEqual([row["id"] for row in response.data], [lead.id])
 
     def test_no_skills_does_not_require_overlap(self):
-        mid = self._job("mid-eligible", skills_required=BACKEND)
-        empty = self._job("mid-empty", skills_required=[])
-        self._job("lead-empty", skills_required=[], seniority="lead")
+        mid = self._job("mid-eligible", title="Backend Developer", skills_required=BACKEND)
+        empty = self._job("mid-empty", title="Backend Developer", skills_required=[])
+        self._job("lead-empty", title="Backend Developer", skills_required=[], seniority="lead")
         body = {
             "userId": "user-1",
             "profileVersion": "v3",
+            "profession": "Backend Developer",
             "skills": [],
             "seniority": "mid",
             "yearsExperienceTotal": None,
@@ -383,7 +385,7 @@ class InternalMatchApiTests(TestCase):
         }
         response = self._post("/internal/job-matches", body)
         self.assertEqual({row["id"]: row["skills_percent"] for row in response.data},
-                         {mid.id: 0, empty.id: None})
+                         {mid.id: None, empty.id: None})
 
     def test_scopes_split_georgia_and_worldwide(self):
         world = self._job("world")
@@ -403,7 +405,7 @@ class InternalMatchApiTests(TestCase):
         self.assertEqual(georgia_ids, [georgia.id])
         self.assertEqual(world_ids, [world.id])
 
-    def test_same_day_keeps_stored_scores_until_profile_or_day_changes(self):
+    def test_same_day_job_edits_use_current_scores(self):
         job = self._job("cached", seniority="mid")
         body = {
             "userId": "user-1",
@@ -417,14 +419,14 @@ class InternalMatchApiTests(TestCase):
             "limit": 10,
         }
         first = self._post("/internal/job-matches", body)
-        self.assertEqual(first.data[0]["match_percent"], 80)
+        self.assertEqual(first.data[0]["match_percent"], 100)
         Job.objects.filter(pk=job.id).update(seniority="senior")
         second = self._post("/internal/job-matches", body)
-        self.assertEqual(second.data[0]["match_percent"], 80)
+        self.assertEqual(second.data[0]["match_percent"], 83)
         single = self._post("/internal/job-matches/one", body | {"jobId": job.id})
-        self.assertEqual(single.data["match_percent"], 67)
+        self.assertEqual(single.data["match_percent"], 83)
         bumped = self._post("/internal/job-matches", body | {"profileVersion": "v6"})
-        self.assertEqual(bumped.data[0]["match_percent"], 67)
+        self.assertEqual(bumped.data[0]["match_percent"], 83)
 
     def test_daily_refresh_adds_new_jobs_and_keeps_old_matches(self):
         from jobs.models import UserJobMatch
@@ -533,3 +535,135 @@ class InternalMatchApiTests(TestCase):
         )
         after = self._post("/internal/job-matches", body)
         self.assertEqual([row["id"] for row in after.data], [])
+
+    def test_relevance_considers_jobs_beyond_newest_300(self):
+        best = self._job("best", title="Backend Developer", posted_at=self.now - timedelta(days=10))
+        Job.objects.bulk_create([
+            Job(company=self.company, title="Backend Developer", platform="employer",
+                external_job_id=f"recent-{i}", location="Berlin", location_country="Germany",
+                posted_at=self.now, seniority="mid", skills_required=["python", "git", "go", "c++", "rust"])
+            for i in range(301)
+        ])
+        body = _snapshot(profession="Backend Developer", skills=BACKEND, seniority="mid",
+                         scope="worldwide", limit=1)
+        for path in ("/internal/job-matches", "/internal/job-matches/search"):
+            rows = self._post(path, body).data
+            self.assertEqual([row["id"] for row in rows], [best.pk])
+            self.assertEqual(rows[0]["match_percent"], 100)
+        dated = self._post("/internal/job-matches/search", body | {"sort": "date"}).data
+        self.assertNotEqual(dated[0]["id"], best.pk)
+
+    def test_profile_content_invalidates_same_version_and_daily_refresh_keeps_profession(self):
+        from unittest.mock import patch
+        from jobs.models import UserJobMatch
+        from jobs.user_match_store import refresh_all_stored_profiles
+
+        backend = self._job("dev", title="Backend Developer", skills_required=[])
+        accountant = self._job("accountant", title="ბუღალტერი", skills_required=[])
+        body = _snapshot(profession="Backend Engineer", skills=[], seniority="mid",
+                         scope="worldwide", limit=1)
+        with patch("jobs.management.commands.enrich_jobs_ai.summarize_job_with_ai") as provider:
+            for title, expected in [("Backend Engineer", backend), ("Accountant", accountant)]:
+                body["profession"] = title
+                listing = self._post("/internal/job-matches", body).data
+                search = self._post("/internal/job-matches/search", body).data
+                single = self._post("/internal/job-matches/one", body | {"jobId": expected.id}).data
+                self.assertEqual(listing, [single])
+                self.assertEqual(search, [single])
+                self.assertEqual(single["profession_percent"], 100)
+                self.assertIsNone(single["skills_percent"])
+            self.assertEqual(refresh_all_stored_profiles(), 1)
+            saved = UserJobMatch.objects.get(user_id="user-1")
+            self.assertEqual(saved.job_id, accountant.id)
+            self.assertEqual(saved.profession_percent, 100)
+            provider.assert_not_called()
+
+    def test_profile_skill_change_and_limit_increase_do_not_wait_for_cron(self):
+        one = self._job("one")
+        two = self._job("two")
+        other = self._job("other", skills_required=["Go", "Rust", "Java", "AWS", "C++"])
+        body = _snapshot(skills=BACKEND, seniority="mid", scope="worldwide", limit=1)
+        self.assertEqual(len(self._post("/internal/job-matches", body).data), 1)
+        body["limit"] = 2
+        self.assertEqual([r["id"] for r in self._post("/internal/job-matches", body).data], [two.id, one.id])
+        body["skills"] = ["Go", "Rust", "Java"]
+        for path in ("/internal/job-matches", "/internal/job-matches/search"):
+            self.assertEqual([r["id"] for r in self._post(path, body).data], [other.id])
+
+    def test_empty_profile_and_real_role_conflict_do_not_generate_recommendations(self):
+        self._job("conflict", title="Accountant", skills_required=BACKEND)
+        profile = {"userId": "user", "profileVersion": "1", "scope": "worldwide", "limit": 5}
+        self.assertEqual(self._post("/internal/job-matches", profile).data, [])
+        profile.update(skills=BACKEND, profession="Backend Developer", seniority="mid")
+        self.assertEqual(self._post("/internal/job-matches", profile).data, [])
+
+    def test_invalid_preference_inputs_return_bad_request(self):
+        for invalid in ({"minimumSalary": 500}, {"preferredWorkModes": ["travel"]}, {"profession": []}):
+            response = self._post("/internal/job-matches", _snapshot(limit=1, scope="worldwide", **invalid))
+            self.assertEqual(response.status_code, 400)
+
+
+class ProfessionScoreTests(TestCase):
+    def test_explicit_profession_and_specialties(self):
+        profile = parse_snapshot(_snapshot(profession="ბექენდ დეველოპერი", skills=["React", "JavaScript"]))
+        for title, expected in (("Back-end Engineer", 100), ("Full Stack Developer", 75),
+                                ("Frontend Engineer", 25), ("Accountant", 0), ("Engineer", None)):
+            with self.subTest(title=title):
+                score = score_job(_card(title=title), profile)
+                self.assertEqual(score.profession_percent, expected)
+
+    def test_bilingual_onboarding_roles(self):
+        from interview_api.role_catalog import INTERVIEW_ROLES
+        from jobs.match_roles import resolve_role
+
+        for slug, english, georgian in INTERVIEW_ROLES:
+            with self.subTest(slug=slug):
+                self.assertEqual(resolve_role(english).specialty, slug)
+                self.assertEqual(resolve_role(georgian).specialty, slug)
+        self.assertEqual(resolve_role("Data Engineer (Python)").specialty, "data_engineer")
+
+    def test_legacy_snapshot_inference_requires_multiple_signals(self):
+        job = _card(title="Frontend Developer")
+        self.assertEqual(score_job(job, parse_snapshot(_snapshot())).profession_percent, 100)
+        self.assertIsNone(score_job(job, parse_snapshot(_snapshot(skills=["Git"]))).profession_percent)
+
+    def test_missing_components_and_real_zero_have_different_denominators(self):
+        snap = parse_snapshot(_snapshot(profession="Backend Engineer", skills=BACKEND, seniority="unknown",
+                                        yearsExperienceTotal=None, industryYears={}, languages=[]))
+        job = _card(title="Backend Developer", skills_required=["Go", "Rust"])
+        missing = score_job(job, snap)
+        self.assertEqual(missing.match_percent, 100)
+        self.assertIsNone(missing.experience_percent)
+        self.assertIsNone(missing.industry_percent)
+        self.assertIsNone(missing.skills_percent)
+        job.skills_required = ["Go", "Rust", "C++", "Swift", "Kotlin"]
+        mismatch = score_job(job, snap)
+        self.assertEqual(mismatch.skills_percent, 0)
+        self.assertEqual(mismatch.match_percent, 46)  # 30 / (30 + 35)
+        self.assertEqual(score_job(job, parse_snapshot(_snapshot(skills=[], profession="Backend Engineer",
+                         seniority="mid", yearsExperienceTotal=4, languages=["English C1"]))).match_percent, 100)
+
+    def test_nullable_seniority_uses_years_and_missing_language_is_neutral(self):
+        snap = parse_snapshot(_snapshot(skills=BACKEND, seniority=None, yearsExperienceTotal=2,
+                                        industryYears=None, languages=None))
+        score = score_job(_card(skills_required=BACKEND, min_years_experience=4), snap)
+        self.assertEqual(score.experience_percent, 50)
+        self.assertIsNone(score.industry_percent)
+        self.assertEqual(score.match_percent, 81)  # (35 * 100 + 21 * 50) / 56
+
+    def test_only_comparable_salary_and_known_mode_affect_score(self):
+        profile = parse_snapshot(_snapshot(skills=BACKEND, profession="Backend Developer", seniority="mid",
+                                 preferredWorkModes=["remote"], minimumSalary=3000,
+                                 preferredSalaryCurrency="gel", preferredSalaryPeriod="month"))
+        job = _card(title="Backend Developer", skills_required=BACKEND, languages_required=[],
+                    min_years_experience=2, salary_max=2500, salary_currency="USD",
+                    salary_period="month", work_mode="unknown")
+        self.assertEqual(score_job(job, profile).match_percent, 100)
+        job.work_mode = "onsite"
+        self.assertEqual(score_job(job, profile).match_percent, 90)
+        job.salary_currency = "GEL"
+        self.assertEqual(score_job(job, profile).match_percent, 81)
+        job.salary_period = "year"
+        self.assertEqual(score_job(job, profile).match_percent, 90)
+        job.salary_period, job.salary_max = "month", None
+        self.assertEqual(score_job(job, profile).match_percent, 90)

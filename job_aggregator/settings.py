@@ -300,7 +300,6 @@ REST_FRAMEWORK = {
 
 CORS_ALLOW_ALL_ORIGINS = True
 
-# Server-side cache for internal job-match search (userId + profileVersion + filters + limit, 15 min).
 # Per-user match lists are stored in the database and refreshed daily by refresh_job_matches.
 CACHES = {
     "default": {
