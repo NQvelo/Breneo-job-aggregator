@@ -13,6 +13,7 @@ import json
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db.models import Q
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from drf_spectacular.utils import extend_schema
@@ -22,9 +23,10 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .applied_jobs import applied_jobs_version
-from .match_candidates import search_candidate_jobs
+from .match_candidates import _CARD_FIELDS, search_candidate_jobs
+from .job_search import read_filters
 from .match_score import SnapshotError, parse_snapshot, score_job
-from .models import Job
+from .models import Job, scorable_skills_q, visible_jobs_q
 from .user_match_store import matches_for_request, ranked_scored
 
 MATCH_CACHE_TTL_SECONDS = 15 * 60
@@ -119,7 +121,10 @@ def job_match_payload(job, score, request=None) -> dict:
 
     posted = job.posted_at
     logo = resolved_company_logo_url(job.company, request)
+    raw = job.raw if isinstance(job.raw, dict) else {}
     return {
+        **({"source_name": raw["source"], "source_url": raw["source_url"]}
+           if raw.get("source_url") and raw.get("source") else {}),
         "id": job.id,
         "title": job.title,
         "company": job.company.name,
@@ -127,6 +132,14 @@ def job_match_payload(job, score, request=None) -> dict:
         "location": job.location,
         "posted_at": posted.isoformat() if posted else None,
         "salary": job.salary or None,
+        "salary_min": job.salary_min,
+        "salary_max": job.salary_max,
+        "salary_currency": job.salary_currency,
+        "salary_period": job.salary_period,
+        "role_family": job.role_family,
+        "role_category": job.role_category,
+        "seniority": job.seniority,
+
         "employment_type": _employment_type(job),
         "work_mode": job.work_mode or None,
         "workplace_type": job.workplace_type or None,
@@ -183,59 +196,29 @@ class JobMatchOneView(InternalMatchView):
         except SnapshotError as exc:
             return Response({"error": str(exc)}, status=400, headers=_NO_STORE)
         try:
-            job = Job.objects.select_related("company").only(
-                "id",
-                "title",
-                "location",
-                "posted_at",
-                "skills_required",
-                "seniority",
-                "min_years_experience",
-                "industry_tags",
-                "languages_required",
-                "salary",
-                "work_mode",
-                "workplace_type",
-                "raw",
-                "company__name",
-                "company__logo",
-                "company__logo_upload",
-                "company__employer_created",
-            ).get(pk=job_id)
+            job = (Job.objects.filter(visible_jobs_q()).select_related("company")
+                   .only(*_CARD_FIELDS).get(pk=job_id))
         except Job.DoesNotExist:
             return Response({"error": "Job not found."}, status=404, headers=_NO_STORE)
         return Response(job_match_payload(job, score_job(job, snapshot), request), headers=_NO_STORE)
 
 
-def _text_list(value) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, str):
-        parts = value.split(",")
-    elif isinstance(value, list):
-        parts = value
-    else:
-        return []
-    return [str(item).strip() for item in parts if str(item).strip()]
-
-
 def _search_filters(body: dict) -> dict:
-    date_posted = body.get("datePosted", body.get("date_posted", "all"))
-    if not isinstance(date_posted, str):
-        date_posted = "all"
-    return {
-        "query": body.get("query") if isinstance(body.get("query"), str) else "",
-        "titles": _text_list(body.get("title", body.get("titles"))),
-        "cities": _text_list(body.get("city", body.get("cities"))),
-        "location_countries": _text_list(
-            body.get("locationCountry", body.get("location_country"))
-        ),
-        "work_modes": _text_list(body.get("workMode", body.get("work_mode"))),
-        "job_seniorities": _text_list(body.get("jobSeniority", body.get("job_seniority"))),
-        "role_categories": _text_list(body.get("roleCategory", body.get("role_category"))),
-        "companies": _text_list(body.get("companyNames", body.get("company_names"))),
-        "date_posted": date_posted.strip().lower() or "all",
+    # Profile skills/seniority affect scoring, not explicit job filters.
+    params = {k: v for k, v in body.items() if k not in ("skills", "seniority")}
+    aliases = {
+        "titles": "title", "cities": "city", "locationCountry": "location_country",
+        "workMode": "work_mode", "workType": "work_type", "roleCategory": "role_category",
+        "jobSeniority": "seniority", "job_seniority": "seniority",
+        "companyNames": "company", "company_names": "company", "datePosted": "date_posted",
+        "jobSkills": "skills", "job_skills": "skills", "skillsMatch": "skills_match",
+        "salaryMin": "salary_min", "salaryMax": "salary_max", "hasSalary": "has_salary",
+        "salaryCurrency": "salary_currency", "salaryPeriod": "salary_period",
     }
+    for alias, key in aliases.items():
+        if alias in body:
+            params.setdefault(key, body[alias])
+    return read_filters(params)
 
 
 def _search_cache_key(user_id: str, profile_version: str, filters: dict, limit: int) -> str:
@@ -250,12 +233,12 @@ def _search_cache_key(user_id: str, profile_version: str, filters: dict, limit: 
         sort_keys=True,
         separators=(",", ":"),
     ).encode()
-    return "jobmatch:v2:search:" + hashlib.sha256(raw).hexdigest()
+    return "jobmatch:v4:search:" + hashlib.sha256(raw).hexdigest()
 
 
 @method_decorator(never_cache, name="dispatch")
 class JobMatchSearchView(InternalMatchView):
-    """Ranked matches for a search. Drops 0% and returns highest match first."""
+    """Keep jobs without a skill score even when no other component yields points."""
 
     @extend_schema(exclude=True)
     def post(self, request):
@@ -269,21 +252,30 @@ class JobMatchSearchView(InternalMatchView):
 
         filters = _search_filters(body if body is snapshot_payload else {**snapshot_payload, **body})
         key = _search_cache_key(snapshot.user_id, snapshot.profile_version, filters, limit)
-        cached = cache.get(key)
-        if cached is not None:
-            return Response(cached, headers=_NO_STORE)
+        cacheable = filters["date_posted"] == "all" and not filters["recent"]
+        cached = cache.get(key) if cacheable else None
+        if cached:
+            # An edit may add or remove the skills component during the cache lifetime.
+            scored = [row["id"] for row in cached if row["skills_percent"] is not None]
+            unscored = [row["id"] for row in cached if row["skills_percent"] is None]
+            same_status = ((Q(pk__in=scored) & scorable_skills_q())
+                           | (Q(pk__in=unscored) & ~scorable_skills_q()))
+            if Job.objects.filter(visible_jobs_q(), same_status).count() == len(cached):
+                return Response(cached, headers=_NO_STORE)
 
         ranked = []
         for job in search_candidate_jobs(
             snapshot.seniority, snapshot.skills, filters, snapshot.user_id
         ):
             score = score_job(job, snapshot)
-            if score.match_percent <= 0:
+            if score.match_percent <= 0 and score.skills_percent is not None:
                 continue
             posted = job.posted_at
             posted_key = posted.timestamp() if posted is not None else float("-inf")
             ranked.append((score.match_percent, posted_key, job.id, job_match_payload(job, score, request)))
-        ranked.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        if filters["sort"] == "relevance":
+            ranked.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
         payload = [item[3] for item in ranked[:limit]]
-        cache.set(key, payload, MATCH_CACHE_TTL_SECONDS)
+        if cacheable:
+            cache.set(key, payload, MATCH_CACHE_TTL_SECONDS)
         return Response(payload, headers=_NO_STORE)

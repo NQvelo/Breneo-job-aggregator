@@ -18,7 +18,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from .skill_variants import normalize_skill_list
+from .skill_variants import MIN_REQUIRED_SKILLS, normalize_skill_list, required_skills
 
 SENIORITY_LEVELS = ("intern", "junior", "mid", "senior", "lead")
 SENIORITY_RANK = {level: index for index, level in enumerate(SENIORITY_LEVELS)}
@@ -210,7 +210,7 @@ def parse_snapshot(payload: dict) -> UserSnapshot:
 
 
 def _skills_percent(required: list[str], user_skills: list[str]) -> int | None:
-    if not required:
+    if len(required) < MIN_REQUIRED_SKILLS:
         return None
     user_set = set(user_skills)
     matched = sum(1 for skill in required if skill in user_set)
@@ -377,7 +377,7 @@ def _job_years(value) -> float | None:
 
 def score_job(job, snapshot: UserSnapshot) -> MatchScore:
     """Score one job from its stored match card. Does not read the description."""
-    skills = _skills_percent(normalize_skill_list(getattr(job, "skills_required", None)), snapshot.skills)
+    skills = _skills_percent(required_skills(getattr(job, "skills_required", None)), snapshot.skills)
     experience = _experience_percent(
         parse_seniority(getattr(job, "seniority", None)),
         snapshot.seniority,

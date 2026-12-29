@@ -923,3 +923,13 @@ def q_for_place_param(value: str) -> Q | None:
     if kind == GEORGIA_US_STATE:
         return georgia_us_state_jobs_q()
     return None
+
+
+def q_for_city(value: str) -> Q:
+    place = q_for_place_param(value)
+    if place is not None:
+        return place
+    names = next((aliases for aliases in _GEORGIAN_CITY_ALIASES.values()
+                  if value.lower() in aliases), (value,))
+    pattern = "|".join(re.escape(name) for name in names)
+    return Q(location__iregex=rf"(^|[,;/·|])\s*({pattern})\s*($|[,;/·|])")

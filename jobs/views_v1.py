@@ -1,17 +1,30 @@
-from rest_framework import viewsets, pagination, status, filters
+from drf_spectacular.utils import extend_schema, extend_schema_view, OpenApiParameter
+from rest_framework import viewsets, pagination
 from rest_framework.response import Response
-from django.db.models import Q
-from django.utils import timezone
-from datetime import timedelta
-from .models import Job, Company, visible_jobs_q
-from .serializers import NestedJobSerializer, JobSerializer
-from .query_parser import JobQueryParser, parse_query_to_search_params
-from .location_resolver import q_for_country_param, q_for_place_param
+
+from .job_search import apply_search, read_filters
+from .models import Job, visible_jobs_q
+from .search_schema import SEARCH_PARAMETERS
+from .serializers import NestedJobSerializer
+
 
 class CustomPagination(pagination.PageNumberPagination):
     page_size = 20
     page_size_query_param = 'limit'
     max_page_size = 100
+
+    def get_paginated_response_schema(self, schema):
+        fields = ["current", "limit", "total_pages", "total_items"]
+        return {
+            "type": "object", "required": ["pagination", "results"],
+            "properties": {
+                "pagination": {
+                    "type": "object", "required": fields,
+                    "properties": {key: {"type": "integer"} for key in fields},
+                },
+                "results": schema,
+            },
+        }
 
     def get_paginated_response(self, data):
         response = Response({
@@ -36,6 +49,9 @@ class CustomPagination(pagination.PageNumberPagination):
             
         return response
 
+@extend_schema_view(list=extend_schema(parameters=[
+    *SEARCH_PARAMETERS, OpenApiParameter("fields", description="CSV of response fields."),
+]))
 class JobViewSet(viewsets.ReadOnlyModelViewSet):
     """
     ViewSet for viewing job listings.
@@ -55,68 +71,8 @@ class JobViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         queryset = super().get_queryset().filter(visible_jobs_q())
         
-        # Search
-        search_query = self.request.query_params.get('search')
-        if search_query:
-            parser = JobQueryParser()
-            components = parser.parse(search_query)
-            queryset = queryset.filter(components.django_q_filters)
-
-        # Filters
-        company = self.request.query_params.get('company')
-        if company:
-            queryset = queryset.filter(company__name__icontains=company)
-
-        # City maps to Job.location only (API field `city`). Prefer `city` over legacy `location`.
-        city = self.request.query_params.get('city')
-        location = self.request.query_params.get('location')
-        if city:
-            place_q = q_for_place_param(city)
-            if place_q is not None:
-                queryset = queryset.filter(place_q)
-            else:
-                queryset = queryset.filter(location__icontains=city)
-        elif location:
-            place_q = q_for_place_param(location)
-            if place_q is not None:
-                queryset = queryset.filter(place_q)
-            else:
-                queryset = queryset.filter(location__icontains=location)
-
-        country = self.request.query_params.get('country')
-        if country:
-            queryset = queryset.filter(q_for_country_param(country))
-
-        work_mode = self.request.query_params.get('work_mode')
-        if work_mode:
-            queryset = queryset.filter(work_mode__iexact=work_mode)
-
-        seniority = self.request.query_params.get('seniority')
-        if seniority:
-            queryset = queryset.filter(seniority__iexact=seniority)
-
-        date_posted = self.request.query_params.get('date_posted')
-        if date_posted:
-            now = timezone.now()
-            if date_posted == 'today':
-                queryset = queryset.filter(posted_at__gte=now.replace(hour=0, minute=0, second=0, microsecond=0))
-            elif date_posted == 'week':
-                queryset = queryset.filter(posted_at__gte=now - timedelta(days=7))
-            elif date_posted == 'month':
-                queryset = queryset.filter(posted_at__gte=now - timedelta(days=30))
-
-        # Sorting
-        sort = self.request.query_params.get('sort')
-        if sort:
-            sort_fields = sort.split(',')
-            # Validate sort fields if necessary, or just try applying them
-            try:
-                queryset = queryset.order_by(*sort_fields)
-            except Exception:
-                pass # Fallback or handle invalid sort field
-        else:
-            queryset = queryset.order_by('-posted_at')
-
+        if self.action == "list":
+            queryset, _ = apply_search(queryset, read_filters(self.request.query_params))
         return queryset
 
     def get_serializer(self, *args, **kwargs):

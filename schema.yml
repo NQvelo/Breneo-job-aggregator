@@ -227,57 +227,369 @@ paths:
           description: ''
   /api/search:
     get:
-      operationId: search_retrieve
-      description: |-
-        Search endpoint for jobs with NLP-based filtering and pagination.
-        By default (no query parameters), shows all active jobs with pagination.
-
-        Query parameters:
-        - query: Natural language search query for job titles (optional)
-            Examples:
-            - "software engineer"
-            - '"Software Engineer"'
-            - "backend OR frontend"
-            - "developer -senior"
-            - "engineer not senior"
-        - title_filter: Direct title filter string (Google-like syntax) (optional)
-            If provided, takes precedence over 'query' parameter
-        - country: Filter by country code (e.g., 'us', 'uk') (optional)
-        - date_posted: Filter by date ('all', 'today', 'week', 'month') (optional, default: 'all')
-        - recent: Filter recently fetched jobs ('true' to show only jobs fetched in last 24 hours) (optional)
-        - sort: Sort order ('newest', 'oldest', 'recently_fetched') (optional, default: 'newest')
-        - offset: Offset for pagination (default: 0)
-        - limit: Number of results per page (default: 20, max: 100)
-        - page: Page number (alternative to offset, default: 1)
-        - num_pages: Number of results per page (alternative to limit, default: 20, max: 100)
+      operationId: api_search_retrieve
+      description: Search visible jobs. Combine distinct filters with AND and values
+        within a filter with OR.
+      parameters:
+      - in: query
+        name: city
+        schema:
+          type: string
+        description: Exact city names, CSV or repeated. Georgian and Latin spellings
+          supported.
+      - in: query
+        name: company
+        schema:
+          type: string
+        description: Company names, CSV or repeated.
+      - in: query
+        name: country
+        schema:
+          type: string
+        description: Countries, CSV or repeated.
+      - in: query
+        name: date_posted
+        schema:
+          type: string
+          enum:
+          - 24h
+          - 3days
+          - all
+          - month
+          - today
+          - week
+          default: all
+        description: Rolling windows by posted_at. Month is 30 days.
+      - in: query
+        name: exclude_job_ids
+        schema:
+          type: string
+        description: IDs to omit, CSV or repeated.
+      - in: query
+        name: has_salary
+        schema:
+          type: boolean
+        description: Filter on presence of a numeric salary.
+      - in: query
+        name: limit
+        schema:
+          type: integer
+      - in: query
+        name: location
+        schema:
+          type: string
+        description: Legacy partial location, ignored when city is set.
+      - in: query
+        name: location_country
+        schema:
+          type: string
+        description: Country names or codes, CSV or repeated.
+      - in: query
+        name: num_pages
+        schema:
+          type: integer
+      - in: query
+        name: offset
+        schema:
+          type: integer
+      - in: query
+        name: page
+        schema:
+          type: integer
+      - in: query
+        name: query
+        schema:
+          type: string
+        description: 'Title and exact skills search. Alias: search.'
+      - in: query
+        name: recent
+        schema:
+          type: boolean
+        description: Fetched in the last 24 hours.
+      - in: query
+        name: role_category
+        schema:
+          type: string
+        description: 'Role code or role family, CSV or repeated. Alias: category.'
+      - in: query
+        name: salary_currency
+        schema:
+          type: string
+        description: Three-letter currency code or unknown. No currency conversion.
+      - in: query
+        name: salary_max
+        schema:
+          type: number
+          format: double
+        description: Inclusive upper bound for range overlap.
+      - in: query
+        name: salary_min
+        schema:
+          type: number
+          format: double
+        description: Inclusive lower bound for range overlap.
+      - in: query
+        name: salary_period
+        schema:
+          type: string
+          enum:
+          - day
+          - hour
+          - month
+          - unknown
+          - week
+          - year
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Alias for query.
+      - in: query
+        name: seniority
+        schema:
+          type: string
+        description: 'intern, junior, mid, senior, lead or unknown. CSV or repeated.
+          Alias: level.'
+      - in: query
+        name: skills
+        schema:
+          type: string
+        description: Exact skills and catalog aliases, CSV or repeated. Encode + as
+          %2B.
+      - in: query
+        name: skills_match
+        schema:
+          type: string
+          enum:
+          - all
+          - any
+          default: any
+      - in: query
+        name: sort
+        schema:
+          type: string
+          enum:
+          - -posted_at
+          - -title
+          - date
+          - highest_salary
+          - lowest_salary
+          - newest
+          - oldest
+          - posted_at
+          - recently_fetched
+          - relevance
+          - salary_asc
+          - salary_desc
+          - title
+          default: relevance
+        description: Salary is sorted within each currency and period. Missing pay
+          is last.
+      - in: query
+        name: title
+        schema:
+          type: string
+        description: Title fragments, CSV or repeated.
+      - in: query
+        name: title_filter
+        schema:
+          type: string
+        description: Overrides query. Supports quoted phrases, OR and exclusions.
+      - in: query
+        name: work_mode
+        schema:
+          type: string
+        description: 'remote, hybrid, onsite or unknown. CSV or repeated. Alias: work_type.'
       tags:
-      - search
+      - api
       security:
       - cookieAuth: []
       - basicAuth: []
       - {}
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobSearchResponse'
+          description: ''
   /api/v1/jobs/:
     get:
-      operationId: v1_jobs_list
+      operationId: api_v1_jobs_list
       description: ViewSet for viewing job listings.
       parameters:
+      - in: query
+        name: city
+        schema:
+          type: string
+        description: Exact city names, CSV or repeated. Georgian and Latin spellings
+          supported.
+      - in: query
+        name: company
+        schema:
+          type: string
+        description: Company names, CSV or repeated.
+      - in: query
+        name: country
+        schema:
+          type: string
+        description: Countries, CSV or repeated.
+      - in: query
+        name: date_posted
+        schema:
+          type: string
+          enum:
+          - 24h
+          - 3days
+          - all
+          - month
+          - today
+          - week
+          default: all
+        description: Rolling windows by posted_at. Month is 30 days.
+      - in: query
+        name: exclude_job_ids
+        schema:
+          type: string
+        description: IDs to omit, CSV or repeated.
+      - in: query
+        name: fields
+        schema:
+          type: string
+        description: CSV of response fields.
+      - in: query
+        name: has_salary
+        schema:
+          type: boolean
+        description: Filter on presence of a numeric salary.
       - name: limit
         required: false
         in: query
         description: Number of results to return per page.
         schema:
           type: integer
+      - in: query
+        name: location
+        schema:
+          type: string
+        description: Legacy partial location, ignored when city is set.
+      - in: query
+        name: location_country
+        schema:
+          type: string
+        description: Country names or codes, CSV or repeated.
       - name: page
         required: false
         in: query
         description: A page number within the paginated result set.
         schema:
           type: integer
+      - in: query
+        name: query
+        schema:
+          type: string
+        description: 'Title and exact skills search. Alias: search.'
+      - in: query
+        name: recent
+        schema:
+          type: boolean
+        description: Fetched in the last 24 hours.
+      - in: query
+        name: role_category
+        schema:
+          type: string
+        description: 'Role code or role family, CSV or repeated. Alias: category.'
+      - in: query
+        name: salary_currency
+        schema:
+          type: string
+        description: Three-letter currency code or unknown. No currency conversion.
+      - in: query
+        name: salary_max
+        schema:
+          type: number
+          format: double
+        description: Inclusive upper bound for range overlap.
+      - in: query
+        name: salary_min
+        schema:
+          type: number
+          format: double
+        description: Inclusive lower bound for range overlap.
+      - in: query
+        name: salary_period
+        schema:
+          type: string
+          enum:
+          - day
+          - hour
+          - month
+          - unknown
+          - week
+          - year
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Alias for query.
+      - in: query
+        name: seniority
+        schema:
+          type: string
+        description: 'intern, junior, mid, senior, lead or unknown. CSV or repeated.
+          Alias: level.'
+      - in: query
+        name: skills
+        schema:
+          type: string
+        description: Exact skills and catalog aliases, CSV or repeated. Encode + as
+          %2B.
+      - in: query
+        name: skills_match
+        schema:
+          type: string
+          enum:
+          - all
+          - any
+          default: any
+      - in: query
+        name: sort
+        schema:
+          type: string
+          enum:
+          - -posted_at
+          - -title
+          - date
+          - highest_salary
+          - lowest_salary
+          - newest
+          - oldest
+          - posted_at
+          - recently_fetched
+          - relevance
+          - salary_asc
+          - salary_desc
+          - title
+          default: relevance
+        description: Salary is sorted within each currency and period. Missing pay
+          is last.
+      - in: query
+        name: title
+        schema:
+          type: string
+        description: Title fragments, CSV or repeated.
+      - in: query
+        name: title_filter
+        schema:
+          type: string
+        description: Overrides query. Supports quoted phrases, OR and exclusions.
+      - in: query
+        name: work_mode
+        schema:
+          type: string
+        description: 'remote, hybrid, onsite or unknown. CSV or repeated. Alias: work_type.'
       tags:
-      - v1
+      - api
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -370,6 +682,23 @@ components:
       - id
       - logo
       - name
+    JobSearchResponse:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/NestedJob'
+        pagination:
+          type: object
+          additionalProperties: {}
+        filters:
+          type: object
+          additionalProperties: {}
+      required:
+      - filters
+      - pagination
+      - results
     NestedJob:
       type: object
       description: Serializer for jobs nested within company data
@@ -383,6 +712,12 @@ components:
         company:
           allOf:
           - $ref: '#/components/schemas/CompanyInfo'
+          readOnly: true
+        city:
+          type: string
+          readOnly: true
+        country:
+          type: string
           readOnly: true
         location:
           type: string
@@ -481,6 +816,41 @@ components:
           type: string
           nullable: true
           description: Extracted qualifications/requirements section from job description
+        salary:
+          type: string
+          nullable: true
+          description: Salary or compensation summary (as entered or normalized)
+          maxLength: 500
+        salary_min:
+          type: number
+          format: double
+          maximum: 1000000000000
+          minimum: -1000000000000
+          exclusiveMaximum: true
+          exclusiveMinimum: true
+          readOnly: true
+          nullable: true
+        salary_max:
+          type: number
+          format: double
+          maximum: 1000000000000
+          minimum: -1000000000000
+          exclusiveMaximum: true
+          exclusiveMinimum: true
+          readOnly: true
+          nullable: true
+        salary_currency:
+          type: string
+          readOnly: true
+          nullable: true
+        salary_period:
+          type: string
+          readOnly: true
+          nullable: true
+        role_family:
+          type: string
+          readOnly: true
+          nullable: true
         apply_url:
           type: string
           format: uri
@@ -517,22 +887,25 @@ components:
     PaginatedNestedJobList:
       type: object
       required:
-      - count
+      - pagination
       - results
       properties:
-        count:
-          type: integer
-          example: 123
-        next:
-          type: string
-          nullable: true
-          format: uri
-          example: http://api.example.org/accounts/?page=4
-        previous:
-          type: string
-          nullable: true
-          format: uri
-          example: http://api.example.org/accounts/?page=2
+        pagination:
+          type: object
+          required:
+          - current
+          - limit
+          - total_pages
+          - total_items
+          properties:
+            current:
+              type: integer
+            limit:
+              type: integer
+            total_pages:
+              type: integer
+            total_items:
+              type: integer
         results:
           type: array
           items:

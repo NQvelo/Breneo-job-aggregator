@@ -14,6 +14,8 @@ from jobs.models import Company, Job, JobApplication
 from jobs.skill_variants import normalize_skill_name, normalize_skill_list
 
 INTERNAL_KEY = "test-internal-key"
+BACKEND = ["Python", "Django", "Git", "Docker", "Redis"]
+FULL_STACK = ["JavaScript", "Python", "React", "Django", "Git", "Docker"]
 
 
 def _headers():
@@ -52,7 +54,7 @@ class SkillAndScoreTests(TestCase):
 
     def test_same_snapshot_and_job_always_return_the_same_integer(self):
         job = _card()
-        snapshot = parse_snapshot(_snapshot())
+        snapshot = parse_snapshot(_snapshot(skills=["Python", "JavaScript", "React"]))
         first = score_job(job, snapshot)
         second = score_job(job, snapshot)
         self.assertEqual(first, second)
@@ -70,10 +72,10 @@ class SkillAndScoreTests(TestCase):
         self.assertEqual(score.match_percent, 0)
 
     def test_skill_coverage_ignores_preferred_skills(self):
-        job = _card(skills_required=["python"])
+        job = _card(skills_required=BACKEND)
         job.skills_preferred = ["react"]
         job.tech_stack = ["react"]
-        score = score_job(job, parse_snapshot(_snapshot(skills=["Python"], seniority="mid", yearsExperienceTotal=None, industryYears={}, languages=[])))
+        score = score_job(job, parse_snapshot(_snapshot(skills=BACKEND, seniority="mid", yearsExperienceTotal=None, industryYears={}, languages=[])))
         self.assertEqual(score.skills_percent, 100)
 
     def test_experience_bands(self):
@@ -119,8 +121,8 @@ class SkillAndScoreTests(TestCase):
         self.assertEqual(score.industry_percent, 100)
 
     def test_language_penalty_is_only_on_the_overall(self):
-        base = _snapshot(languages=["English C1"], seniority="mid", yearsExperienceTotal=None, industryYears={}, skills=["JavaScript", "Python"])
-        penalized = _snapshot(languages=["English B1"], seniority="mid", yearsExperienceTotal=None, industryYears={}, skills=["JavaScript", "Python"])
+        base = _snapshot(languages=["English C1"], seniority="mid", yearsExperienceTotal=None, industryYears={}, skills=FULL_STACK)
+        penalized = _snapshot(languages=["English B1"], seniority="mid", yearsExperienceTotal=None, industryYears={}, skills=FULL_STACK)
         job = _card(languages_required=["English C1"], seniority="mid", min_years_experience=None, industry_tags="")
         full = score_job(job, parse_snapshot(base))
         docked = score_job(job, parse_snapshot(penalized))
@@ -134,7 +136,7 @@ def _card(**overrides):
         pass
 
     card = Card()
-    card.skills_required = ["JavaScript", "Python"]
+    card.skills_required = FULL_STACK
     card.seniority = "mid"
     card.min_years_experience = 4
     card.industry_tags = "fintech"
@@ -214,7 +216,7 @@ class InternalMatchApiTests(TestCase):
             "external_job_id": external_job_id,
             "location": "Berlin",
             "location_country": "Germany",
-            "skills_required": ["Python"],
+            "skills_required": BACKEND,
             "seniority": "mid",
             "is_active": True,
             "posted_at": posted,
@@ -229,19 +231,19 @@ class InternalMatchApiTests(TestCase):
         older = self._job(
             "react-older",
             title="React Engineer",
-            skills_required=["Python", "JavaScript"],
+            skills_required=FULL_STACK,
             seniority="mid",
             posted_at=self.now - timedelta(days=10),
         )
         newer = self._job(
             "react-newer",
             title="React Developer",
-            skills_required=["Python"],
+            skills_required=BACKEND,
             seniority="junior",
             posted_at=self.now,
         )
-        self._job("accountant", title="Accountant", skills_required=["Python"], seniority="mid")
-        self._job("react-other-skill", title="React Designer", skills_required=["Go"], seniority="mid")
+        self._job("accountant", title="Accountant", skills_required=BACKEND, seniority="mid")
+        self._job("react-other-skill", title="React Designer", skills_required=["Go", "Git", "Docker", "Redis", "AWS"], seniority="mid")
 
         body = {
             "userId": "user-1",
@@ -261,6 +263,19 @@ class InternalMatchApiTests(TestCase):
         self.assertGreater(response.data[0]["match_percent"], 0)
         self.assertGreaterEqual(response.data[0]["match_percent"], response.data[1]["match_percent"])
 
+    def test_salary_order_across_scopes_with_independent_job_skills(self):
+        low = self._job("low", salary="900 GEL/month", skills_required=BACKEND)
+        high = self._job("high", location="Tbilisi", location_country="Georgia",
+                         salary="3200 GEL/month", skills_required=BACKEND)
+        self._job("no-django", salary="5000 GEL/month", skills_required=["Python", "Git", "Docker", "Redis", "AWS"])
+        params = _snapshot(skills=["Python"], seniority="mid", jobSkills=["Django"], limit=10,
+                           salaryPeriod="month", salaryCurrency="GEL", sort="salary_desc")
+        response = self._post("/internal/job-matches/search", params)
+        self.assertEqual([j["id"] for j in response.data], [high.id, low.id])
+        self.assertEqual(response.data[0]["salary_max"], 3200)
+        response = self._post("/internal/job-matches/search", params | {"sort": "salary_asc", "limit": 1})
+        self.assertEqual([j["id"] for j in response.data], [low.id])
+
     def test_rejects_missing_key(self):
         response = self.client.post("/internal/job-matches", _snapshot() | {"scope": "worldwide", "limit": 10}, format="json")
         self.assertEqual(response.status_code, 401)
@@ -270,7 +285,7 @@ class InternalMatchApiTests(TestCase):
         self.company.save(update_fields=["logo"])
         job = self._job(
             "golden",
-            skills_required=["JavaScript", "Python"],
+            skills_required=FULL_STACK,
             seniority="mid",
             min_years_experience=4,
             industry_tags="fintech",
@@ -281,9 +296,9 @@ class InternalMatchApiTests(TestCase):
             workplace_type="Remote",
             raw={"employment_type": "Full-time"},
         )
-        body = _snapshot() | {"scope": "worldwide", "limit": 10}
+        body = _snapshot(skills=["Python", "JavaScript", "React"]) | {"scope": "worldwide", "limit": 10}
         listed = self._post("/internal/job-matches", body)
-        single = self._post("/internal/job-matches/one", _snapshot() | {"jobId": job.id})
+        single = self._post("/internal/job-matches/one", body | {"jobId": job.id})
         self.assertEqual(listed.status_code, 200)
         self.assertEqual(single.status_code, 200)
         self.assertIn("no-store", listed["Cache-Control"])
@@ -308,7 +323,7 @@ class InternalMatchApiTests(TestCase):
         older = self._job("older", seniority="mid", posted_at=self.now - timedelta(days=3))
         newer_weaker = self._job("weaker", seniority="junior", posted_at=self.now)
         self._job("lead", seniority="lead", posted_at=self.now)
-        self._job("other-skill", skills_required=["Go"], seniority="mid")
+        self._job("other-skill", skills_required=["Go", "Git", "Docker", "Redis", "AWS"], seniority="mid")
         self._job("inactive", is_active=False)
         self._job("georgia", location="Tbilisi", location_country="Georgia", location_region=None)
         open_level = self._job("open-level", seniority=None, posted_at=self.now - timedelta(days=1))
@@ -336,7 +351,7 @@ class InternalMatchApiTests(TestCase):
 
     def test_unknown_seniority_skips_the_level_filter_but_keeps_the_skill(self):
         lead = self._job("lead-ok", seniority="lead")
-        self._job("no-skill", skills_required=["Go"], seniority="lead")
+        self._job("no-skill", skills_required=["Go", "Git", "Docker", "Redis", "AWS"], seniority="lead")
         body = {
             "userId": "user-1",
             "profileVersion": "v2",
@@ -352,7 +367,8 @@ class InternalMatchApiTests(TestCase):
         self.assertEqual([row["id"] for row in response.data], [lead.id])
 
     def test_no_skills_does_not_require_overlap(self):
-        mid = self._job("mid-empty", skills_required=[])
+        mid = self._job("mid-eligible", skills_required=BACKEND)
+        empty = self._job("mid-empty", skills_required=[])
         self._job("lead-empty", skills_required=[], seniority="lead")
         body = {
             "userId": "user-1",
@@ -366,8 +382,8 @@ class InternalMatchApiTests(TestCase):
             "limit": 10,
         }
         response = self._post("/internal/job-matches", body)
-        self.assertEqual([row["id"] for row in response.data], [mid.id])
-        self.assertIsNone(response.data[0]["skills_percent"])
+        self.assertEqual({row["id"]: row["skills_percent"] for row in response.data},
+                         {mid.id: 0, empty.id: None})
 
     def test_scopes_split_georgia_and_worldwide(self):
         world = self._job("world")
@@ -392,7 +408,7 @@ class InternalMatchApiTests(TestCase):
         body = {
             "userId": "user-1",
             "profileVersion": "v5",
-            "skills": ["Python"],
+            "skills": BACKEND,
             "seniority": "mid",
             "yearsExperienceTotal": None,
             "industryYears": {},

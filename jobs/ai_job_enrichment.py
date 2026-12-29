@@ -25,11 +25,14 @@ import re
 import threading
 import time
 from collections import deque
+from functools import lru_cache
 from typing import Any
 
 import httpx
 from django.conf import settings
 from django.utils import timezone
+
+from .skill_variants import MAX_AI_SKILLS, MIN_REQUIRED_SKILLS, distinct_ai_skills
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +53,7 @@ MAX_OUTPUT_TOKENS = 1200
 MAX_SUMMARY_CHARS = 600
 MAX_BULLETS = 8
 MAX_BULLET_CHARS = 220
-MAX_SKILLS = 20
+MAX_SKILLS = MAX_AI_SKILLS
 MAX_SKILL_CHARS = 60
 
 _PROMPT = """You summarize one job posting for a job board. The posting may be in any language.
@@ -64,12 +67,15 @@ Write "summary", "responsibilities" and "qualifications" in the SAME language as
 - qualifications: at most 8 short bullets of what the hire must or should have: years of experience,
   education, languages, certifications, domain knowledge.
 - skills_required: hard skills, technologies, methods and professional software the role REQUIRES.
+  Extract {minimum} to {maximum} distinct required skills whenever supported by the posting.
+  Count aliases once. Never invent skills, split one skill into synonyms, or promote optional skills
+  to reach the minimum. If fewer than {minimum} are supported, return just those supported skills.
 - skills_preferred: hard skills listed as nice to have / bonus / preferred.
 - tools: specific software, platforms or equipment the hire will use (e.g. Jira, Figma, Salesforce,
   QuickBooks, Excel, AutoCAD, an EHR system) that are not already in the two skills lists.
 
 Rules for skills_required, skills_preferred and tools:
-- Use the standard English name ("Python", "PostgreSQL", "Google Ads", "Microsoft Excel"), max 20 per list.
+- Use the standard English name ("Python", "PostgreSQL", "Google Ads", "Microsoft Excel"), max {maximum} per list.
 - Only include an item that the posting asks of THIS role. Do NOT include tools that only appear in the
   company description, its product, its customers, or its integrations list.
 - Do NOT include soft skills (communication, teamwork, leadership) or spoken languages.
@@ -448,25 +454,45 @@ def _clean_bullets(items: Any) -> list[str]:
     return out
 
 
-def _canonical_skill(name: str) -> str:
+@lru_cache(maxsize=1)
+def _skill_aliases():
     from .job_normalizer import get_skill_alias_index
 
-    return get_skill_alias_index().get(name.lower(), name)
+    return get_skill_alias_index(unambiguous=True)
+
+
+def _canonical_skill(name: str) -> str:
+    return _skill_aliases().get(name.lower(), name)
+
+
+def _mentioned(term: str, source_text: str) -> bool:
+    return bool(term and re.search(r"(?<![\w+#])" + re.escape(_squash(term)) + r"(?![\w+#])", source_text))
 
 
 def _verified_skills(items: Any, source_text: str, exclude: set[str]) -> list[str]:
-    """Keep skills whose quoted evidence (or name) occurs in the posting; map to catalog names."""
+    """Keep only skills supported by the posting, including translated names."""
     out: list[str] = []
     for item in items if isinstance(items, list) else []:
         if not isinstance(item, dict):
             continue
         name = _clean_line(item.get("name"), MAX_SKILL_CHARS)
-        evidence = _squash(item.get("evidence") or "")
+        evidence = _squash(item["evidence"]) if isinstance(item.get("evidence"), str) else ""
         if not name:
             continue
-        if not ((evidence and evidence in source_text) or _squash(name) in source_text):
-            continue
         canonical = _canonical_skill(name)
+        # An unrelated real quote is not evidence. Keep translated local names
+        # with a quoted source phrase, and require token boundaries for Java/C/etc.
+        literal = _mentioned(name, source_text) or _mentioned(canonical, source_text)
+        if not literal:
+            if not _mentioned(evidence, source_text):
+                continue
+            translated = bool(re.search(r"[^\W\d_a-z]", evidence, re.I))
+            if not translated and _canonical_skill(evidence).lower() != canonical.lower():
+                continue
+            quote_key = "evidence:" + evidence
+            if quote_key in exclude:
+                continue
+            exclude.add(quote_key)
         if canonical.lower() in exclude:
             continue
         exclude.add(canonical.lower())
@@ -488,7 +514,7 @@ def validate_ai_result(data: Any, description: str, title: str = "") -> dict[str
         "summary": _clean_line(data.get("summary"), MAX_SUMMARY_CHARS),
         "responsibilities": _clean_bullets(data.get("responsibilities")),
         "qualifications": _clean_bullets(data.get("qualifications")),
-        "skills_required": required,
+        "skills_required": distinct_ai_skills(required),
         "skills_preferred": preferred,
         "tools": tools,
     }
@@ -507,7 +533,8 @@ def summarize_job_with_ai(title: str | None, description: str | None) -> dict[st
         raise AIQuotaExhausted("No AI provider is configured")
     max_tokens = int(_setting("AI_MAX_INPUT_TOKENS", str(DEFAULT_MAX_INPUT_TOKENS)))
     posting = trim_posting(description, max_tokens)
-    prompt = _PROMPT.format(title=(title or "").strip(), description=posting)
+    prompt = _PROMPT.format(title=(title or "").strip(), description=posting,
+                            minimum=MIN_REQUIRED_SKILLS, maximum=MAX_AI_SKILLS)
     try:
         data, model = _generate(prompt)
     except (AIQuotaExhausted, AITemporaryError):
@@ -545,7 +572,7 @@ def _write_fields(job, result: dict[str, Any]) -> None:
 
     job.responsibilities = _bullets(result["responsibilities"]) or job.responsibilities
     job.qualifications = _bullets(result["qualifications"]) or job.qualifications
-    job.skills_required = normalize_skill_list(result["skills_required"])
+    job.skills_required = normalize_skill_list(distinct_ai_skills(result["skills_required"]))
     job.skills_preferred = result["skills_preferred"]
     job.tech_stack = sorted(
         set(result["skills_required"]) | set(result["skills_preferred"]) | set(result["tools"]),
@@ -563,6 +590,7 @@ def _write_fields(job, result: dict[str, Any]) -> None:
 def apply_ai_result(job, result: dict[str, Any]) -> None:
     """Write an AI result onto the job and remember it for later fetches (does not save)."""
     result = dict(result)
+    result["skills_required"] = distinct_ai_skills(result.get("skills_required"))
     model = result.pop("_model", None)
     sd = job.structured_description if isinstance(job.structured_description, dict) else {}
     sd["ai"] = {

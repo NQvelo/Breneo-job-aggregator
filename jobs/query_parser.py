@@ -49,7 +49,7 @@ class JobQueryParser:
     def __init__(self):
         """Initialize the parser with compiled regex patterns."""
         self.exact_phrase_pattern = re.compile(r'"([^"]+)"')
-        self.exclusion_pattern = re.compile(r'-\s*"?([^"\s]+(?:\s+[^"\s]+)*)"?')
+        self.exclusion_pattern = re.compile(r'(?<!\S)-(?:"([^"]+)"|([^\s"]+))')
         self.or_pattern = re.compile(r'\bOR\b', re.IGNORECASE)
         
     def parse(self, query: str) -> QueryComponents:
@@ -67,13 +67,12 @@ class JobQueryParser:
         
         query = query.strip()
         
-        # Extract exact phrases (quoted strings)
+        # Strip negative phrases before positive quotes. Internal hyphens
+        # (front-end, CI-CD) must remain part of the search term.
+        exclusions, query = self._extract_exclusions(query)
         exact_phrases = self._extract_exact_phrases(query)
         query = self._remove_exact_phrases(query)
-        
-        # Extract exclusions (terms prefixed with -)
-        exclusions, query = self._extract_exclusions(query)
-        
+
         # Extract OR groups and remove OR parts from query
         or_groups = self._extract_or_groups(query)
         if or_groups:
@@ -117,7 +116,7 @@ class JobQueryParser:
         
         # Find explicit exclusions with - prefix
         for match in self.exclusion_pattern.finditer(query):
-            exclusions.append(match.group(1))
+            exclusions.append(match.group(1) or match.group(2))
         
         # Remove exclusion patterns from query
         query = self.exclusion_pattern.sub('', query)
@@ -197,7 +196,7 @@ class JobQueryParser:
         keywords = [
             word.strip().lower()
             for word in words
-            if word.strip() and word.strip().lower() not in stop_words and len(word.strip()) > 1
+            if word.strip() and word.strip().lower() not in stop_words and (len(word.strip()) > 1 or word.lower() in {"r", "c"})
         ]
         
         return keywords
@@ -255,7 +254,8 @@ class JobQueryParser:
         """
         from django.db.models import Q
         
-        # Start with a base Q object (always True)
+        from .skill_search import text_term_q
+
         q_filter = Q()
         
         # Handle exact phrases - must match title or skills (case-insensitive)
@@ -263,7 +263,7 @@ class JobQueryParser:
             phrase_q = Q()
             for phrase in exact_phrases:
                 # Match exact phrase in title OR in skills_required
-                phrase_q |= Q(title__icontains=phrase) | Q(skills_required__icontains=phrase)
+                phrase_q |= text_term_q(phrase)
             q_filter &= phrase_q
         
         # Handle OR groups and keywords together
@@ -276,7 +276,7 @@ class JobQueryParser:
                 keywords_q = Q()
                 for keyword in keywords:
                     # Keyword can be in title OR skills_required
-                    term_q = Q(title__icontains=keyword) | Q(skills_required__icontains=keyword)
+                    term_q = text_term_q(keyword)
                     keywords_q &= term_q
                 combined_q = keywords_q
             
@@ -287,7 +287,7 @@ class JobQueryParser:
                     group_q = Q()
                     for term in or_group:
                         # Term can be in title OR skills_required
-                        group_q |= Q(title__icontains=term) | Q(skills_required__icontains=term)
+                        group_q |= text_term_q(term)
                     or_group_q |= group_q
                 
                 # Combine OR groups with keywords
@@ -303,7 +303,7 @@ class JobQueryParser:
         if exclusions:
             exclusion_q = Q()
             for exclusion in exclusions:
-                exclusion_q |= Q(title__icontains=exclusion) | Q(skills_required__icontains=exclusion)
+                exclusion_q |= text_term_q(exclusion)
             q_filter &= ~exclusion_q  # Negate exclusions
         
         return q_filter

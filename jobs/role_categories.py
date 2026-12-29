@@ -224,3 +224,39 @@ def classify_role_family(title: str | None, description: str | None = None) -> s
 
 def is_supported_role(job_dict: dict) -> bool:
     return classify_role_family(job_dict.get("title"), job_dict.get("description")) is not None
+
+
+# Local search labels only. Do not change the international feed admission rules.
+_LOCAL_TITLES = (
+    (EDUCATION, r"მასწავლებელ|ლექტორ|სკოლის მენეჯერ|კურსის კოორდინატორ"),
+    (SALES_SUCCESS, r"გაყიდვებ"),
+    (PROJECT_PROGRAM_MANAGEMENT, r"პროექტ(?:ის|ების) (?:მენეჯერ|ხელმძღვანელ)"),
+    (DESIGN, r"დიზაინერ"),
+    (CUSTOMER_SUPPORT, r"მხარდაჭერ|მხარდამჭერ"),
+    (DATA_AI, r"მონაცემთა (?:მეცნიერ|ანალიტიკ|ინჟინერ)"),
+    (DEVOPS_CLOUD, r"კიბერუსაფრთხოებ|ინფორმაციული უსაფრთხოებ|სისტემური ადმინისტრატორ|ქსელის ადმინისტრატორ|ინფრასტრუქტურის ინჟინერ"),
+    (SOFTWARE_ENGINEERING, r"დეველოპერ|პროგრამისტ|პროგრამული უზრუნველყოფ|ტესტირების ავტომატიზაცი|ტესტერ"),
+    (MARKETING, r"მარკეტინგ"),
+    (FINANCE_ACCOUNTING, r"ბუღალტერ|ფინანსური ანალიტიკოს"),
+    (HR_RECRUITING, r"რეკრუტერ|ადამიანური რესურსებ"),
+    (ENGINEERING_TRADES, r"ინჟინერ|ტექნიკოს|ინსტალატორ|მემონტაჟე"),
+)
+
+
+def search_role_family(title, description):
+    family = classify_role_family(title, description)
+    if family or not title:
+        return family
+    return next((name for name, pattern in _LOCAL_TITLES if re.search(pattern, title)), None)
+
+
+def local_title_level(title):
+    for pattern, level in (
+        (r"\b(?:სტაჟიორი|სტაჟირება)\b", "intern"),
+        (r"\b(?:უმცროსი|ჯუნიორი)\b", "junior"),
+        (r"\b(?:უფროსი|სენიორი)\b", "senior"),
+        (r"\bწამყვანი\b", "lead"),
+    ):
+        if re.search(pattern, title or ""):
+            return level
+    return None

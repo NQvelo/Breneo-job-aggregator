@@ -17,6 +17,7 @@ from jobs.ai_job_enrichment import (
     summarize_job_with_ai,
 )
 from jobs.models import Job
+from jobs.skill_variants import MIN_REQUIRED_SKILLS
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,7 @@ class Command(BaseCommand):
                     break
 
         self.stdout.write(f"AI summaries: {len(pending)} job(s) to process")
-        done = failed = busy = consecutive_failures = 0
+        done = insufficient = failed = busy = consecutive_failures = 0
         models: dict[str, int] = {}
         stop_reason = None
         pool = ThreadPoolExecutor(max_workers=max(1, options["workers"]))
@@ -107,7 +108,14 @@ class Command(BaseCommand):
                 model = result.get("_model") or "unknown"
                 models[model] = models.get(model, 0) + 1
                 apply_ai_result(job, result)
-                Job.objects.filter(pk=job.pk).update(**{f: getattr(job, f) for f in AI_FIELDS})
+                # Discard stale responses when the posting changed during the AI call.
+                updated = Job.objects.filter(pk=job.pk, title=job.title, description=job.description).update(
+                    **{f: getattr(job, f) for f in AI_FIELDS}
+                )
+                if not updated:
+                    continue
+                if len(job.skills_required) < MIN_REQUIRED_SKILLS:
+                    insufficient += 1
                 done += 1
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
@@ -116,6 +124,6 @@ class Command(BaseCommand):
             self.stdout.write(self.style.WARNING(f"  ⊘ Stopped: {stop_reason}"))
         by_model = ", ".join(f"{m}: {n}" for m, n in sorted(models.items())) or "none"
         self.stdout.write(self.style.SUCCESS(
-            f"  ✓ Summarized {done} job(s), {failed} failed, {busy} postponed (rate limits / network), "
+            f"  ✓ Summarized {done} job(s), {insufficient} without a skill score, {failed} failed, {busy} postponed (rate limits / network), "
             f"{len(pending) - done - failed - busy} left (by model: {by_model})"
         ))

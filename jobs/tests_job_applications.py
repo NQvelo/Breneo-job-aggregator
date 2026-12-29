@@ -95,6 +95,17 @@ class JobApplicationAPITests(TestCase):
         self.assertEqual(data["external_user_name"], "Camel")
         self.assertEqual(data["external_user_surname"], "Case")
 
+    def test_few_skills_allow_save_and_apply(self):
+        self.job.skills_required = ["Python", "Docker", "Git", "Django"]
+        self.job.save(update_fields=["skills_required"])
+        for route in ("job_save", "job_apply"):
+            response = self.client.post(
+                reverse(route, kwargs={"job_id": self.job.pk}), {"external_user_id": self.user_id},
+                format="json", **_bff_headers(self.user_id),
+            )
+            self.assertEqual(response.status_code, 201, response.content)
+        self.assertTrue(JobApplication.objects.filter(job=self.job, status=JobApplication.Status.APPLIED).exists())
+
     def test_save_job_creates_saved_record_and_status_filter_returns_it(self):
         external_job = Job.objects.create(
             title="ATS Role",

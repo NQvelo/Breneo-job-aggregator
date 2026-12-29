@@ -312,13 +312,20 @@
                     <tr><td><code>title</code></td><td>multi</td><td>Title keywords, comma-separated (e.g. <code>title=Engineer,Developer</code>)</td></tr>
                     <tr><td><code>country</code></td><td>multi</td><td>Country codes, comma-separated (e.g. <code>country=us,uk</code>)</td></tr>
                     <tr><td><code>location_country</code></td><td>multi</td><td>Location country names, comma-separated (e.g. <code>location_country=USA,Germany</code>)</td></tr>
-                    <tr><td><code>role_category</code></td><td>multi</td><td>Comma-separated: frontend, backend, fullstack, data, devops, etc.</td></tr>
+                    <tr><td><code>skills</code></td><td>multi</td><td>Exact skills and aliases across required, preferred and technology stack fields</td></tr>
+                    <tr><td><code>skills_match</code></td><td>string</td><td>any (default) or all</td></tr>
+                    <tr><td><code>city</code></td><td>multi</td><td>Exact city name, e.g. Tbilisi or თბილისი</td></tr>
+                    <tr><td><code>salary_min</code>, <code>salary_max</code></td><td>number</td><td>Inclusive salary range overlap</td></tr>
+                    <tr><td><code>salary_currency</code></td><td>string</td><td>One code, e.g. GEL, USD, EUR or unknown</td></tr>
+                    <tr><td><code>salary_period</code></td><td>string</td><td>hour, day, week, month, year or unknown. Salary ordering stays within each currency and period.</td></tr>
+                    <tr><td><code>has_salary</code></td><td>boolean</td><td>Filter by disclosed numeric pay</td></tr>
+                    <tr><td><code>role_category</code></td><td>multi</td><td>Role codes or families, e.g. backend, Design, Marketing</td></tr>
                     <tr><td><code>work_mode</code></td><td>multi</td><td>Comma-separated: remote, hybrid, onsite</td></tr>
                     <tr><td><code>seniority</code></td><td>multi</td><td>Comma-separated: junior, mid, senior, lead, etc.</td></tr>
                     <tr><td><code>company</code></td><td>multi</td><td>Company names, comma-separated (e.g. <code>company=Stripe,Airbnb</code>)</td></tr>
-                    <tr><td><code>date_posted</code></td><td>string</td><td>all, today, week, month</td></tr>
+                    <tr><td><code>date_posted</code></td><td>string</td><td>all, 24h, 3days, week, month, today</td></tr>
                     <tr><td><code>recent</code></td><td>boolean</td><td>true = only jobs fetched in last 24 hours</td></tr>
-                    <tr><td><code>sort</code></td><td>string</td><td>newest, oldest, recently_fetched</td></tr>
+                    <tr><td><code>sort</code></td><td>string</td><td>relevance (default), date, salary_desc, salary_asc, oldest, recently_fetched</td></tr>
                     <tr><td><code>offset</code>, <code>limit</code></td><td>number</td><td>Pagination (or use <code>page</code>, <code>num_pages</code>)</td></tr>
                 </tbody>
             </table>
@@ -337,12 +344,7 @@
                 </thead>
                 <tbody>
                     <tr><td><code>search</code></td><td>string</td><td>Natural language search (same as <code>query</code> on /api/search)</td></tr>
-                    <tr><td><code>company</code></td><td>string</td><td>Filter by company name (single value)</td></tr>
-                    <tr><td><code>location</code></td><td>string</td><td>Filter by location substring (single value)</td></tr>
-                    <tr><td><code>work_mode</code></td><td>string</td><td>remote, hybrid, onsite (single value)</td></tr>
-                    <tr><td><code>seniority</code></td><td>string</td><td>junior, mid, senior, etc. (single value)</td></tr>
-                    <tr><td><code>date_posted</code></td><td>string</td><td>today, week, month</td></tr>
-                    <tr><td><code>sort</code></td><td>string</td><td>Comma-separated fields (e.g. <code>-posted_at</code>, <code>title</code>)</td></tr>
+                    <tr><td colspan="3">All search filters and sort options above also work here. Use <code>city</code> for exact matching or <code>location</code> for a partial match.</td></tr>
                     <tr><td><code>fields</code></td><td>string</td><td>Comma-separated response fields to return</td></tr>
                     <tr><td><code>page</code>, <code>limit</code></td><td>number</td><td>Pagination (limit max 100)</td></tr>
                 </tbody>

@@ -567,24 +567,11 @@ _SKILLS_KEYWORDS = frozenset([
 
 
 def extract_workplace_type(description: str, location: str = "") -> str | None:
-    """
-    Extract workplace type (Remote, Hybrid, On-site) from description and location.
-    Checks location first (e.g. "Remote" in location), then description.
-    """
-    combined = f"{location or ''} {description or ''}".lower()
-    if not combined.strip():
-        return None
-    # Order matters: "remote" can appear in "remote-first hybrid" - prefer remote if present
-    if re.search(r'\bremote\b', combined) or "work from home" in combined or "wfh" in combined:
-        return "Remote"
-    if re.search(r'\bhybrid\b', combined) or "in-office" in combined and "remote" in combined:
-        return "Hybrid"
-    if re.search(r'\b(on-?site|in-?office|onsite)\b', combined) or "in-person" in combined:
-        return "On-site"
-    # Location often says "Remote" explicitly
-    if location and "remote" in location.lower():
-        return "Remote"
-    return None
+    """Use the same work arrangement as the normalized search field."""
+    from .job_normalizer import extract_work_mode
+
+    mode = extract_work_mode(description, None, location)
+    return {"remote": "Remote", "hybrid": "Hybrid", "onsite": "On-site"}.get(mode)
 
 
 def extract_skills_required(description: str) -> list[str]:

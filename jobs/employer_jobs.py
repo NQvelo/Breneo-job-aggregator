@@ -37,6 +37,7 @@ def create_employer_job(
     location: str,
     work_mode: str,
     full_description: str,
+    skills_required: list[str] | None = None,
     salary: str = "",
     apply_url: str | None = None,
     is_active: bool = True,
@@ -89,6 +90,9 @@ def create_employer_job(
     from .gemini_job_parser import maybe_parse_employer_description_with_gemini
 
     maybe_parse_employer_description_with_gemini(job)
+    if skills_required is not None:
+        job.skills_required = _clean_str_list(skills_required)
+        job.raw["employer_submitted"]["skills_required"] = job.skills_required
     job.save()
     return job
 
@@ -185,8 +189,8 @@ def update_employer_job(job: Job, payload: dict[str, Any]) -> Job:
             job.responsibilities = (payload.get("responsibilities") or "").strip() or None
         if "qualifications" in payload:
             job.qualifications = (payload.get("qualifications") or "").strip() or None
-        if "skills_required" in payload:
-            job.skills_required = _clean_str_list(payload.get("skills_required"))
+    if "skills_required" in payload:
+        job.skills_required = _clean_str_list(payload.get("skills_required"))
 
     raw = job.raw if isinstance(job.raw, dict) else {}
     submitted = raw.get("employer_submitted") if isinstance(raw.get("employer_submitted"), dict) else {}

@@ -13,11 +13,11 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from django.db.models import Q, Prefetch
-from django.utils import timezone
-from datetime import timedelta
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
+from rest_framework import serializers
 from urllib.parse import unquote
 import base64
-from .applied_jobs import parse_exclude_job_ids
+from .job_search import apply_search, multi_values, read_filters
 from .models import Company, Job, visible_jobs_q
 from .serializers import (
     CompanyJobsSerializer,
@@ -30,7 +30,7 @@ from .serializers import (
 from .permissions import CanPostEmployerJob
 from .employer_jobs import create_employer_job, get_employer_job_or_none, update_employer_job
 from .gemini_job_parser import parse_job_description_with_gemini
-from .location_resolver import coalesce_georgia_filter_values, q_for_country_param, q_for_place_param
+from .search_schema import SEARCH_PARAMETERS
 
 
 def _to_employer_job_payload(data):
@@ -85,78 +85,26 @@ class JobsGroupedByCompany(APIView):
 
 
 def _get_multi_value_param(request, key, split_comma=True):
-    """Get a list of non-empty values from query params. Supports ?key=a,b,c or ?key=a&key=b."""
-    values = request.query_params.getlist(key)
-    if not values and key in request.query_params:
-        single = request.query_params.get(key, '').strip()
-        if single and split_comma:
-            values = [v.strip() for v in single.split(',') if v.strip()]
-        elif single:
-            values = [single]
-    else:
-        # Flatten: split each value by comma so "us,uk" from getlist becomes ["us", "uk"]
-        result = []
-        for v in values:
-            if not v or not v.strip():
-                continue
-            v = v.strip()
-            if split_comma:
-                for part in v.split(','):
-                    if part.strip():
-                        result.append(part.strip())
-            else:
-                result.append(v)
-        values = result
-    return values
+    return multi_values(request.query_params, key, split_comma)
 
 
 class JobSearchView(APIView):
-    """
-    Search endpoint for jobs with NLP-based filtering and pagination.
-    By default (no query parameters), shows all active jobs with pagination.
-    
-    Query parameters (multi-value: when 2+ items, separate with comma, e.g. title=Engineer,Developer and country=us,uk):
-    - query: Natural language search query for job titles (optional)
-    - title_filter: Direct title filter string (Google-like syntax) (optional)
-    - title: One or more title keywords, comma-separated; job matches if title contains ANY (e.g. title=Engineer,Developer)
-    - country: One or more country codes, comma-separated (e.g. country=us,uk)
-    - city: One or more city strings, comma-separated; matches Job.location only (not country)
-    - location_country: One or more location country names, comma-separated (e.g. location_country=USA,Germany)
-    - role_category: One or more, comma-separated (e.g. role_category=frontend,backend,data)
-    - work_mode: One or more, comma-separated (e.g. work_mode=remote,hybrid,onsite)
-    - seniority: One or more, comma-separated (e.g. seniority=senior,junior,mid)
-    - company: One or more company names, comma-separated (e.g. company=Stripe,Airbnb)
-    - date_posted: 'all', 'today', 'week', 'month' (optional, default: 'all')
-    - recent: 'true' to show only jobs fetched in last 24 hours (optional)
-    - exclude_job_ids: job ids to omit (comma-separated); used for jobs the caller already applied to
-    - sort: 'newest', 'oldest', 'recently_fetched' (optional, default: 'newest')
-    - offset, limit OR page, num_pages: pagination
-    """
+    """Search visible jobs. Combine distinct filters with AND and values within a filter with OR."""
 
+    @extend_schema(
+        parameters=[*SEARCH_PARAMETERS, *(OpenApiParameter(name, int) for name in
+                                         ("offset", "limit", "page", "num_pages"))],
+        responses=inline_serializer(name="JobSearchResponse", fields={
+            "results": NestedJobSerializer(many=True),
+            "pagination": serializers.DictField(),
+            "filters": serializers.DictField(),
+        }),
+    )
     def get(self, request):
         from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
-        from .query_parser import parse_query_to_search_params, JobQueryParser
-        
-        # Get query parameters
-        user_query = request.query_params.get('query', '').strip()
-        title_filter = request.query_params.get('title_filter', '').strip()
-        date_posted = request.query_params.get('date_posted', 'all').strip().lower()
-        recent = request.query_params.get('recent', '').strip().lower() == 'true'
-        sort_order = request.query_params.get('sort', 'newest').strip().lower()
 
-        # Multi-value filters (list of values; job matches if it matches ANY)
-        countries = coalesce_georgia_filter_values(_get_multi_value_param(request, 'country'))
-        cities = coalesce_georgia_filter_values(_get_multi_value_param(request, 'city'))
-        location_countries = coalesce_georgia_filter_values(_get_multi_value_param(request, 'location_country'))
-        title_keywords = _get_multi_value_param(request, 'title')
-        role_categories = _get_multi_value_param(request, 'role_category')
-        work_modes = _get_multi_value_param(request, 'work_mode')
-        seniorities = _get_multi_value_param(request, 'seniority')
-        company_names = _get_multi_value_param(request, 'company')
-        exclude_job_ids = parse_exclude_job_ids(
-            _get_multi_value_param(request, "exclude_job_ids")
-        )
-        
+        filters = read_filters(request.query_params)
+
         # Handle pagination - support both offset/limit and page/num_pages
         try:
             offset = int(request.query_params.get('offset', 0))
@@ -202,115 +150,8 @@ class JobSearchView(APIView):
             "company__staff_memberships",
         )
         
-        # Apply title filter using NLP parser
-        title_q_filter = Q()
-        parsed_title_filter = None
-        
-        if title_filter:
-            # Use direct title_filter string
-            parser = JobQueryParser()
-            components = parser.parse(title_filter)
-            title_q_filter = components.django_q_filters
-            parsed_title_filter = components.title_filter
-        elif user_query:
-            # Parse natural language query
-            search_params = parse_query_to_search_params(user_query, offset=offset, limit=limit)
-            title_q_filter = search_params['django_q_filters']
-            parsed_title_filter = search_params['title_filter']
-        
-        # Apply title filter (from query / title_filter)
-        if title_q_filter:
-            jobs = jobs.filter(title_q_filter)
-        
-        # Multi-value title keywords: job matches if title contains ANY
-        if title_keywords:
-            title_kw_q = Q()
-            for kw in title_keywords:
-                title_kw_q |= Q(title__icontains=kw)
-            jobs = jobs.filter(title_kw_q)
-        
-        # Country codes and names. "Georgia" is the country; "Georgia (USA)" is the state.
-        if countries:
-            country_q = Q()
-            for code in countries:
-                country_q |= q_for_country_param(code)
-            jobs = jobs.filter(country_q)
+        jobs, parsed_title_filter = apply_search(jobs, filters)
 
-        # City: Job.location only, except Georgia selectors which use place resolution.
-        if cities:
-            city_q = Q()
-            for c in cities:
-                place_q = q_for_place_param(c)
-                if place_q is not None:
-                    city_q |= place_q
-                else:
-                    city_q |= Q(location__icontains=c)
-            jobs = jobs.filter(city_q)
-
-        if location_countries:
-            loc_q = Q()
-            for loc in location_countries:
-                loc_q |= q_for_country_param(loc)
-            jobs = jobs.filter(loc_q)
-        
-        # Multi-value role_category
-        if role_categories:
-            role_q = Q()
-            for r in role_categories:
-                role_q |= Q(role_category__iexact=r)
-            jobs = jobs.filter(role_q)
-        
-        # Multi-value work_mode
-        if work_modes:
-            mode_q = Q()
-            for m in work_modes:
-                mode_q |= Q(work_mode__iexact=m)
-            jobs = jobs.filter(mode_q)
-        
-        # Multi-value seniority
-        if seniorities:
-            sen_q = Q()
-            for s in seniorities:
-                sen_q |= Q(seniority__iexact=s)
-            jobs = jobs.filter(sen_q)
-        
-        # Multi-value company name
-        if company_names:
-            company_q = Q()
-            for name in company_names:
-                company_q |= Q(company__name__icontains=name)
-            jobs = jobs.filter(company_q)
-        
-        # Filter by date posted (only if not 'all')
-        if date_posted and date_posted != 'all':
-            now = timezone.now()
-            if date_posted == 'today':
-                jobs = jobs.filter(posted_at__gte=now.replace(hour=0, minute=0, second=0, microsecond=0))
-            elif date_posted == 'week':
-                jobs = jobs.filter(posted_at__gte=now - timedelta(days=7))
-            elif date_posted == 'month':
-                jobs = jobs.filter(posted_at__gte=now - timedelta(days=30))
-        
-        # Filter by recently fetched (last 24 hours)
-        if recent:
-            now = timezone.now()
-            recent_threshold = now - timedelta(hours=24)
-            jobs = jobs.filter(fetched_at__gte=recent_threshold)
-
-        if exclude_job_ids:
-            jobs = jobs.exclude(id__in=exclude_job_ids)
-        
-        # Sort jobs
-        if sort_order == 'recently_fetched':
-            # Sort by fetched_at (most recently fetched first)
-            jobs = jobs.order_by('-fetched_at', '-posted_at')
-        elif sort_order == 'oldest':
-            # Sort by posted_at (oldest first)
-            jobs = jobs.order_by('posted_at', 'fetched_at')
-        else:
-            # Default: newest first (by posted_at, fallback to fetched_at)
-            jobs = jobs.order_by('-posted_at', '-fetched_at')
-        
         # Get total count before pagination
         total_results = jobs.count()
         
@@ -372,19 +213,9 @@ class JobSearchView(APIView):
                 'has_previous': has_previous,
             },
             'filters': {
-                'query': user_query if user_query else None,
-                'title_filter': parsed_title_filter if parsed_title_filter else None,
-                'title': title_keywords if title_keywords else None,
-                'country': countries if countries else None,
-                'city': cities if cities else None,
-                'location_country': location_countries if location_countries else None,
-                'role_category': role_categories if role_categories else None,
-                'work_mode': work_modes if work_modes else None,
-                'seniority': seniorities if seniorities else None,
-                'company': company_names if company_names else None,
-                'date_posted': date_posted if date_posted != 'all' else None,
-                'recent': recent,
-                'sort': sort_order,
+                **{k: None if v in ("", []) else v for k, v in filters.items()},
+                'title_filter': parsed_title_filter or None,
+                'date_posted': filters['date_posted'] if filters['date_posted'] != 'all' else None,
             }
         }
         
@@ -492,10 +323,12 @@ class JobDetailsView(APIView):
         except Exception:
             pass
         
+        # Hidden international imports must not be retrievable by old links.
+        available = Job.objects.filter(visible_jobs_q())
         # Try to find job by primary key first
         try:
             job = (
-                Job.objects.select_related("company")
+                available.select_related("company")
                 .prefetch_related("company__industries", "company__staff_memberships")
                 .get(id=int(job_id))
             )
@@ -504,7 +337,7 @@ class JobDetailsView(APIView):
             try:
                 # Try exact match on external_job_id
                 job = (
-                    Job.objects.select_related("company")
+                    available.select_related("company")
                     .prefetch_related("company__industries", "company__staff_memberships")
                     .get(external_job_id=job_id)
                 )
@@ -512,7 +345,7 @@ class JobDetailsView(APIView):
                 # Try with platform if job_id contains platform info
                 # Or try case-insensitive match
                 job = (
-                    Job.objects.select_related("company")
+                    available.select_related("company")
                     .prefetch_related("company__industries", "company__staff_memberships")
                     .filter(
                         Q(external_job_id__iexact=job_id)
@@ -616,6 +449,7 @@ class EmployerJobCreateView(APIView):
             location=(city if city is not None else data.get("location")) or "",
             work_mode=data["work_mode"],
             full_description=data["full_description"],
+            skills_required=data.get("skills_required"),
             salary=data.get("salary") or "",
             apply_url=data.get("apply_url") or None,
             is_active=data.get("is_active", True),

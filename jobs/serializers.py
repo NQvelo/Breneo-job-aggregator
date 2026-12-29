@@ -52,7 +52,13 @@ class JobApplyEligibilityMixin(serializers.ModelSerializer):
     If false, keep the existing external apply link/button (apply_url) unchanged.
     """
 
+    salary_min = serializers.DecimalField(max_digits=14, decimal_places=2, coerce_to_string=False, read_only=True, allow_null=True)
+    salary_max = serializers.DecimalField(max_digits=14, decimal_places=2, coerce_to_string=False, read_only=True, allow_null=True)
     supports_in_app_apply = serializers.SerializerMethodField()
+    source_name = serializers.CharField(source="raw.source", read_only=True, default=None)
+    source_url = serializers.URLField(source="raw.source_url", read_only=True, default=None)
+    direct_apply = serializers.BooleanField(source="raw.direct_apply", read_only=True, default=None)
+    requires_registration = serializers.BooleanField(source="raw.requires_registration", read_only=True, default=None)
 
     class Meta:
         abstract = True
@@ -93,8 +99,10 @@ class JobSerializer(JobApplyEligibilityMixin, JobCityCountryFieldsMixin, Dynamic
             'seniority', 'role_category', 'min_years_experience', 'languages_required', 'industry_tags',
             'visa_sponsorship', 'work_authorization_required',
             'data_completeness_score', 'description', 'description_short', 'responsibilities', 'qualifications',
-            'salary', 'apply_url', 'apply_email', 'platform', 'external_job_id', 'posted_at', 'deadline', 'fetched_at', 'is_active',
+            'salary', 'salary_min', 'salary_max', 'salary_currency', 'salary_period', 'role_family',
+            'apply_url', 'apply_email', 'platform', 'external_job_id', 'posted_at', 'deadline', 'fetched_at', 'is_active',
             'supports_in_app_apply', 'raw',
+            'source_name', 'source_url', 'direct_apply', 'requires_registration',
         ]
         read_only_fields = ['id', 'fetched_at', 'supports_in_app_apply']
 
@@ -278,8 +286,10 @@ class NestedJobSerializer(JobApplyEligibilityMixin, JobCityCountryFieldsMixin, D
             'seniority', 'role_category', 'min_years_experience', 'languages_required', 'industry_tags',
             'visa_sponsorship', 'work_authorization_required', 'data_completeness_score',
             'description', 'description_short', 'responsibilities', 'qualifications',
-            'salary', 'apply_url', 'apply_email', 'platform', 'external_job_id',
+            'salary', 'salary_min', 'salary_max', 'salary_currency', 'salary_period', 'role_family',
+            'apply_url', 'apply_email', 'platform', 'external_job_id',
             'posted_at', 'deadline', 'fetched_at', 'is_active', 'supports_in_app_apply', 'raw',
+            'source_name', 'source_url', 'direct_apply', 'requires_registration',
         ]
         read_only_fields = ['id', 'fetched_at', 'supports_in_app_apply']
 
@@ -379,6 +389,10 @@ class EmployerJobCreateSerializer(serializers.Serializer):
     apply_url = serializers.URLField(required=False, allow_null=True, allow_blank=True)
     is_active = serializers.BooleanField(default=True)
     full_description = serializers.CharField()
+    skills_required = serializers.ListField(
+        child=serializers.CharField(max_length=200), required=False,
+        help_text="The skills component of the match score is omitted below five distinct required skills.",
+    )
     salary = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
 
 
@@ -645,13 +659,14 @@ class JobApplicationJobSummarySerializer(
             "workplace_type",
             "work_mode",
             "seniority",
-            "salary",
+            "salary", "salary_min", "salary_max", "salary_currency", "salary_period", "role_family",
             "apply_url",
             "apply_email",
             "platform",
             "posted_at",
             "is_active",
             "supports_in_app_apply",
+            "source_name", "source_url", "direct_apply", "requires_registration",
         ]
         read_only_fields = ["supports_in_app_apply"]
 

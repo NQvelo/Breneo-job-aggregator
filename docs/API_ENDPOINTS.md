@@ -25,6 +25,10 @@ OpenAPI: `/api/schema/` · Swagger: `/api/docs/` · ReDoc: `/api/redoc/`
 
 ## Jobs (public / legacy)
 
+Employers can provide `skills_required` when creating or editing a job. Imported and manual jobs with fewer than five distinct required skills remain searchable, matchable, saveable and open for applications under the usual eligibility rules. Internal matching returns `skills_percent: null` for those jobs and awards no skill points. The threshold is available as `job_search.minimum_skills_for_score` in the API overview.
+
+Both list endpoints accept `skills`, `skills_match`, `work_mode`, `city`, `role_category`, `seniority`, `salary_min`, `salary_max`, `salary_currency`, `salary_period`, `has_salary`, `date_posted` and `sort`. See [filter options, ordering and request examples](../FRONTEND_FILTERING_AND_SEARCH_PROMPT.md).
+
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/` | Active jobs grouped by company. |

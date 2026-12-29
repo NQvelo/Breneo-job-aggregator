@@ -112,7 +112,7 @@ class FetchJobsAICapacityTests(TestCase):
         sources = [{"name": name, "platform": name, "dynamic_company": True} for name in feeds]
         fetchers = {name: (lambda items: lambda *a, **kw: list(items))(items) for name, items in feeds.items()}
         out = StringIO()
-        with patch.object(fetch_jobs_cmd, "COMPANIES", sources), \
+        with patch.object(fetch_jobs_cmd.FormVerifier, "verify", return_value=True), patch.object(fetch_jobs_cmd, "COMPANIES", sources), \
                 patch.dict(fetch_jobs_cmd.PLATFORM_TO_FETCHER, fetchers), \
                 patch.dict("os.environ", {"AI_JOBS_PER_DAY": per_day}):
             call_command("fetch_jobs", *args, stdout=out)
@@ -141,17 +141,23 @@ class FetchJobsAICapacityTests(TestCase):
         self.assertEqual(Job.objects.filter(platform="hr.ge").count(), 2)
 
     def test_international_sources_leave_half_for_georgian_boards(self):
-        intl = [{**_feed_item(f"w{i}"), "platform": "weworkremotely", "title": f"Python Developer {i}",
-                 "location": "Remote", "location_country": None} for i in range(6)]
-        self._run({"weworkremotely": intl, "jobs.ge": self._items("jobs.ge", ["a1", "a2", "a3", "a4"])}, "4")
-        self.assertEqual(Job.objects.filter(platform="weworkremotely").count(), 2)
+        intl = [{**_feed_item(f"w{i}"), "platform": "greenhouse", "title": f"Python Developer {i}",
+                 "location": "Worldwide", "location_country": None,
+                 "apply_url": "https://job-boards.greenhouse.io/test/jobs/1",
+                 "raw": {"verified_form_url": "https://job-boards.greenhouse.io/test/jobs/1",
+                         "requires_registration": False, "direct_apply": True}} for i in range(6)]
+        self._run({"greenhouse": intl, "jobs.ge": self._items("jobs.ge", ["a1", "a2", "a3", "a4"])}, "4")
+        self.assertEqual(Job.objects.filter(platform="greenhouse").count(), 2)
         self.assertEqual(Job.objects.filter(platform="jobs.ge").count(), 2)
 
     def test_georgian_boards_get_what_international_sources_leave(self):
-        intl = [{**_feed_item("w1"), "platform": "weworkremotely", "title": "Python Developer",
-                 "location": "Remote", "location_country": None}]
-        self._run({"weworkremotely": intl, "jobs.ge": self._items("jobs.ge", ["a1", "a2", "a3", "a4"])}, "4")
-        self.assertEqual(Job.objects.filter(platform="weworkremotely").count(), 1)
+        intl = [{**_feed_item("w1"), "platform": "greenhouse", "title": "Python Developer",
+                 "location": "Worldwide", "location_country": None,
+                 "apply_url": "https://job-boards.greenhouse.io/test/jobs/1",
+                 "raw": {"verified_form_url": "https://job-boards.greenhouse.io/test/jobs/1",
+                         "requires_registration": False, "direct_apply": True}}]
+        self._run({"greenhouse": intl, "jobs.ge": self._items("jobs.ge", ["a1", "a2", "a3", "a4"])}, "4")
+        self.assertEqual(Job.objects.filter(platform="greenhouse").count(), 1)
         self.assertEqual(Job.objects.filter(platform="jobs.ge").count(), 3)
 
     def test_full_backlog_holds_back_new_jobs_without_failing(self):

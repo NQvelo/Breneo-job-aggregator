@@ -20,7 +20,7 @@ What you'll do
 
 Requirements
 - 5+ years of backend experience
-- Strong Python and postgres skills
+- Strong Python and postgres skills, Docker, Git and Redis
 Nice to have: Kubernetes
 We track work in Jira.
 """
@@ -32,6 +32,9 @@ MODEL_OUTPUT = {
     "qualifications": ["5+ years of backend experience"],
     "skills_required": [
         {"name": "Python", "evidence": "Strong Python"},
+        {"name": "Docker", "evidence": "Docker"},
+        {"name": "Git", "evidence": "Git"},
+        {"name": "Redis", "evidence": "Redis"},
         {"name": "postgres", "evidence": "postgres skills"},
         {"name": "Django", "evidence": "Django REST framework"},  # not in the posting
     ],
@@ -51,7 +54,7 @@ def _gemini_response(payload):
 class ValidateResultTests(SimpleTestCase):
     def test_keeps_only_quoted_skills_and_uses_catalog_names(self):
         out = ai.validate_ai_result(MODEL_OUTPUT, DESCRIPTION, "Senior Backend Engineer")
-        self.assertEqual(out["skills_required"], ["PostgreSQL", "Python"])
+        self.assertEqual(out["skills_required"], ["Docker", "Git", "PostgreSQL", "Python", "Redis"])
         self.assertEqual(out["skills_preferred"], ["Kubernetes"])  # Python already required
         self.assertEqual(out["tools"], ["Jira"])
         self.assertEqual(out["responsibilities"], [
@@ -62,8 +65,9 @@ class ValidateResultTests(SimpleTestCase):
         data = {"summary": "", "responsibilities": [], "qualifications": [],
                 "skills_required": [{"name": "Python", "evidence": "პითონის ცოდნა"}],
                 "skills_preferred": [], "tools": [{"name": "Microsoft Excel", "evidence": "ექსელი"}]}
-        out = ai.validate_ai_result(data, "მოთხოვნები: პითონის ცოდნა, ექსელი", "დეველოპერი")
-        self.assertEqual(out["skills_required"], ["Python"])
+        data["skills_required"].extend({"name": name, "evidence": name} for name in ("Redis", "SQL", "Docker", "Git"))
+        out = ai.validate_ai_result(data, "მოთხოვნები: პითონის ცოდნა, ექსელი, Redis, SQL, Docker, Git", "დეველოპერი")
+        self.assertIn("Python", out["skills_required"])
         self.assertEqual(out["tools"], ["Microsoft Excel"])
 
     def test_bullets_are_capped(self):
@@ -137,7 +141,7 @@ class GroqTests(_ProviderTestMixin, SimpleTestCase):
         self.assertEqual(payload["model"], "m1")
         self.assertEqual(payload["response_format"], {"type": "json_object"})
         self.assertEqual(out["_model"], "groq:m1")
-        self.assertEqual(out["skills_required"], ["PostgreSQL", "Python"])
+        self.assertEqual(out["skills_required"], ["Docker", "Git", "PostgreSQL", "Python", "Redis"])
 
     def test_daily_limit_moves_to_next_model(self):
         daily = _rate_limited("Rate limit reached for model `m1` on tokens per day (TPD): Limit 200000")
@@ -250,7 +254,7 @@ class StoredSummaryTests(TestCase):
         self.job.responsibilities = "• Acme builds the AI orchestration platform."
         self.job.save(update_fields=["skills_required", "responsibilities"])
         self.job.refresh_from_db()
-        self.assertEqual(self.job.skills_required, ["sql", "python"])
+        self.assertEqual(self.job.skills_required, ["docker", "git", "sql", "python", "redis"])
         self.assertEqual(self.job.skills_preferred, ["Kubernetes"])
         self.assertIn("Jira", self.job.tech_stack)
         self.assertTrue(self.job.responsibilities.startswith("• Build and maintain"))
@@ -274,6 +278,7 @@ class EnrichCommandTests(TestCase):
         Job.objects.create(
             title="Employer Role", company=self.company, platform="employer",
             external_job_id="e1", description=DESCRIPTION,
+            skills_required=["Python", "Django", "Git", "Docker", "Redis"],
         )
 
     def _run(self, *args):
@@ -289,7 +294,7 @@ class EnrichCommandTests(TestCase):
             self._run()
         self.assertEqual(summarize.call_count, 1)  # employer job skipped; second run finds nothing new
         self.job.refresh_from_db()
-        self.assertEqual(self.job.skills_required, ["sql", "python"])
+        self.assertEqual(self.job.skills_required, ["docker", "git", "sql", "python", "redis"])
         self.assertIsNotNone(ai.current_ai_result(self.job))
 
     def test_stops_after_repeated_failures(self):
@@ -348,6 +353,7 @@ class AIOnlyListingTests(TestCase):
         self.employer_job = Job.objects.create(
             title="Employer Role", company=self.company, platform="employer",
             external_job_id="e1", description=DESCRIPTION,
+            skills_required=["Python", "Django", "Git", "Docker", "Redis"],
         )
 
     def _listed_ids(self):

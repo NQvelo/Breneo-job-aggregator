@@ -1,10 +1,12 @@
+import logging
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from django.db import models
 from django.db.models import Q
 from django.utils import timezone
-import logging
+
+from .skill_variants import MIN_REQUIRED_SKILLS, required_skills
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +26,7 @@ def deadline_open_q(now=None):
 
 
 def ai_ready_q():
-    """Fetched jobs are listed only once their AI summary is stored (AI_ONLY_LISTINGS=0 turns this off)."""
+    """An AI summary may be complete even with few or no skills."""
     from django.conf import settings
 
     if not getattr(settings, "AI_ONLY_LISTINGS", True):
@@ -32,8 +34,14 @@ def ai_ready_q():
     return Q(platform="employer") | Q(structured_description__has_key="ai")
 
 
+def scorable_skills_q():
+    # Stored requirements are normalized and distinct. Only scoring uses this gate.
+    return Q(**{f"skills_required__{MIN_REQUIRED_SKILLS - 1}__isnull": False})
+
+
 def visible_jobs_q(now=None):
     return Q(is_active=True) & deadline_open_q(now) & ai_ready_q()
+
 
 # Matching field enums for job-user matching system
 WORK_MODE_CHOICES = [
@@ -352,6 +360,12 @@ class JobApplicantCvView(models.Model):
         return f"viewer {self.viewer_user_id} → applicant {self.applicant_user_id} job {self.job_id}"
 
 
+class FeedPoll(models.Model):
+    """Shared polling deadline across cron processes and manual imports."""
+    source = models.CharField(max_length=100, primary_key=True)
+    next_allowed_at = models.DateTimeField()
+
+
 class Job(models.Model):
     title = models.CharField(max_length=500)
 
@@ -539,6 +553,12 @@ class Job(models.Model):
         help_text="Salary or compensation summary (as entered or normalized)",
     )
 
+    salary_min = models.DecimalField(max_digits=14, decimal_places=2, null=True, editable=False, db_index=True)
+    salary_max = models.DecimalField(max_digits=14, decimal_places=2, null=True, editable=False, db_index=True)
+    salary_currency = models.CharField(max_length=3, null=True, editable=False, db_index=True)
+    salary_period = models.CharField(max_length=10, null=True, editable=False, db_index=True)
+    role_family = models.CharField(max_length=100, null=True, editable=False, db_index=True)
+
     platform = models.CharField(
         max_length=100,
         help_text="Source platform (greenhouse, lever, ashby, workable, etc.)",
@@ -575,7 +595,12 @@ class Job(models.Model):
             models.UniqueConstraint(
                 fields=["platform", "external_job_id"],
                 name="unique_platform_external_job",
-            )
+            ),
+            models.CheckConstraint(
+                condition=~Q(platform__iregex=r"^\s*(wwr|we[ ._-]*work[ ._-]*remotely(\.com)?)\s*$")
+                & ~Q(apply_url__icontains="weworkremotely.com"),
+                name="exclude_retired_job_source",
+            ),
         ]
         ordering = ["-fetched_at"]
 
@@ -601,9 +626,12 @@ class Job(models.Model):
 
     def save(self, *args, **kwargs):
         from .match_score import resolve_seniority
-        from .skill_variants import has_stored_skills, normalize_skill_list
+        from .skill_variants import has_stored_skills
 
         skills_at_start = has_stored_skills(self.skills_required)
+        submitted = self.raw.get("employer_submitted") if isinstance(self.raw, dict) else None
+        infer_skills = not (self.platform == "employer" and isinstance(submitted, dict)
+                            and "skills_required" in submitted)
         seniority_at_start = self.seniority
 
         # Clean description to ensure it's plain text (safety net)
@@ -652,7 +680,7 @@ class Job(models.Model):
                         self.structured_description["summary"] = parsed["job_description_summary"]
                 if parsed.get("workplace_type") and not self.workplace_type:
                     self.workplace_type = parsed["workplace_type"]
-                if parsed.get("skills_required") and not self.skills_required:
+                if infer_skills and parsed.get("skills_required") and not self.skills_required:
                     self.skills_required = parsed["skills_required"]
             except Exception as e:
                 logger.warning(f"Job posting parser failed: {e}. Falling back to utils.")
@@ -676,7 +704,7 @@ class Job(models.Model):
                         )
                         if extracted.get("workplace_type") and not self.workplace_type:
                             self.workplace_type = extracted["workplace_type"]
-                        if extracted.get("skills_required") and not self.skills_required:
+                        if infer_skills and extracted.get("skills_required") and not self.skills_required:
                             self.skills_required = extracted["skills_required"]
                     except Exception as e3:
                         logger.warning(f"Workplace/skills extraction failed: {e3}")
@@ -770,16 +798,20 @@ class Job(models.Model):
                     explicit_country=self.location_country if self.platform == "employer" else None,
                     stored_country=self.location_country,
                 )
-                self.work_mode = norm.get("work_mode", "unknown")
+                if not self._state.adding or self.work_mode == "unknown":
+                    self.work_mode = norm.get("work_mode", "unknown")
                 self.seniority = norm.get("seniority", "unknown")
-                self.role_category = norm.get("role_category")
+                if not self._state.adding or not self.role_category:
+                    self.role_category = norm.get("role_category")
                 self.min_years_experience = norm.get("min_years_experience")
                 # Infer skills only when none are stored. Do not merge a description guess
                 # into skills the job already has.
                 if self.platform != "employer" and not skills_at_start:
                     self.skills_required = norm.get("skills_required") or []
-                self.skills_preferred = norm.get("skills_preferred") or []
-                self.tech_stack = norm.get("tech_stack") or []
+                if not self._state.adding or not self.skills_preferred:
+                    self.skills_preferred = norm.get("skills_preferred") or []
+                if not self._state.adding or not self.tech_stack:
+                    self.tech_stack = norm.get("tech_stack") or []
                 self.tech_stack_candidates = norm.get("tech_stack_candidates") or []
                 self.languages_required = norm.get("languages_required") or []
                 self.embedding_text = norm.get("embedding_text")
@@ -816,12 +848,38 @@ class Job(models.Model):
             from .ai_job_enrichment import reapply_ai_fields
             reapply_ai_fields(self)
 
-        self.skills_required = normalize_skill_list(self.skills_required)
-        self.seniority = resolve_seniority(seniority_at_start, self.title)
+        from .salary import salary_fields
+        from .role_categories import local_title_level, search_role_family
+
+        changes = kwargs.get("update_fields")
+        derived = []
+        if changes is None or {"salary", "raw", "description"}.intersection(changes):
+            self.salary_min, self.salary_max, self.salary_currency, self.salary_period = salary_fields(
+                self.salary, self.raw, self.description
+            )
+            derived.extend(("salary_min", "salary_max", "salary_currency", "salary_period"))
+        if changes is None or {"title", "description"}.intersection(changes):
+            self.role_family = search_role_family(self.title, self.description)
+            derived.append("role_family")
+
+        # Keep specific names that would otherwise disappear into profile scoring
+        # groups (e.g. PostgreSQL -> SQL). The scoring field stays compatible.
+        from .skill_search import skill_name
+        from .skill_variants import normalize_skill_name
+
+        specific = [name for name in self.skills_required or [] if isinstance(name, str)
+                    and skill_name(name) != skill_name(normalize_skill_name(name))]
+        if specific:
+            self.tech_stack = list(dict.fromkeys([*(self.tech_stack or []), *specific]))
+            derived.append("tech_stack")
+        self.skills_required = required_skills(self.skills_required)
+        self.seniority = resolve_seniority(seniority_at_start, self.title) or local_title_level(self.title)
         update_fields = kwargs.get("update_fields")
         if update_fields is not None:
             fields = list(update_fields)
-            for name in ("skills_required", "seniority"):
+            if {"title", "description"}.intersection(fields) and self.platform != "employer":
+                derived.append("structured_description")
+            for name in ("skills_required", "seniority", *derived):
                 if name not in fields:
                     fields.append(name)
             kwargs["update_fields"] = fields

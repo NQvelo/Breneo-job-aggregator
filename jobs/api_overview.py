@@ -5,7 +5,11 @@ Machine-readable list of public API routes for GET /api/overview/
 from django.http import JsonResponse
 from django.views import View
 
-from .models import JobApplication
+from .job_search import DATES, PERIODS, SORTS
+from .models import JobApplication, SENIORITY_CHOICES, WORK_MODE_CHOICES
+from .role_categories import ROLE_FAMILIES
+from .search_schema import SEARCH_PARAMETERS
+from .skill_variants import MIN_REQUIRED_SKILLS, MAX_AI_SKILLS
 
 
 AUTH_MODES = {
@@ -322,6 +326,18 @@ class ApiOverviewView(View):
                 "auth_modes": AUTH_MODES,
                 "response_envelope": RESPONSE_ENVELOPE,
                 "cv_view_workflow": CV_VIEW_WORKFLOW,
+                "job_search": {
+                    "minimum_skills_for_score": MIN_REQUIRED_SKILLS,
+                    "maximum_ai_required_skills": MAX_AI_SKILLS,
+                    "parameters": [param.name for param in SEARCH_PARAMETERS],
+                    "sort": SORTS,
+                    "date_posted": DATES,
+                    "skills_match": ["any", "all"],
+                    "work_mode": list(dict(WORK_MODE_CHOICES)),
+                    "seniority": list(dict(SENIORITY_CHOICES)),
+                    "role_family": ROLE_FAMILIES,
+                    "salary_period": PERIODS,
+                },
                 "groups": API_GROUPS,
             }
         )

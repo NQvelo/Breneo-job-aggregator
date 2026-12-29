@@ -19,12 +19,12 @@ class ValidateNormalizeTests(TestCase):
             {
                 "responsibilities": ["a", "b", "c", "d", "e", "f", "g"],
                 "qualifications": ["x"],
-                "skills_required": ["Python", "AWS", "Python"],
+                "skills_required": ["Python", "AWS", "Python", "Git", "Docker", "Redis"],
             }
         )
         self.assertEqual(len(out["responsibilities"]), 7)
         self.assertEqual(out["qualifications"], ["x"])
-        self.assertEqual(out["skills_required"], ["AWS", "Python"])
+        self.assertEqual(out["skills_required"], ["AWS", "Docker", "Git", "Python", "Redis"])
 
     def test_invalid_input_returns_empty(self):
         out = validate_and_normalize_parsed("not a dict")

@@ -1,10 +1,8 @@
 # Railway: Daily cron for job data updates (`fetch_jobs`)
 
-Fetched jobs (Georgian boards jobs.ge, hr.ge, myjobs.ge, jobs.ss.ge; Greenhouse, Lever, Ashby,
-Workable, SmartRecruiters, Workday, iCIMS, Remotive, We Work Remotely) are refreshed **once a day** by a
-**separate Railway Cron service**. Employer-posted jobs (`platform="employer"`) are created
-instantly through the API and are never modified or deleted by `fetch_jobs`.
-
+The daily cron refreshes the four Georgian boards and the international feeds in
+[the source policy](docs/worldwide-remote-sources-ka.md). The public feeds use no paid API keys.
+Employer postings remain under the employer's control.
 There is no HTTP trigger endpoint; the cron service runs the management command directly.
 
 ---
@@ -58,16 +56,18 @@ If a run is still active when the next one is due, Railway skips the new run.
    - **Georgian boards** (jobs.ge, hr.ge, myjobs.ge, jobs.ss.ge) are read from every board category that
      matches the role families below (category IDs are listed in `jobs/fetchers.py`). Onsite jobs in Georgia
      are kept. An ad cross-posted on several boards is kept once, preferring jobs.ge.
-   - **All other sources** keep a job only if its location is either (a) remote with no place in it —
-     "Remote", "Remote (Global)", "Worldwide", "Anywhere" or empty, with no country field and no
-     "must be located in / authorized to work in <country>" in the posting — or (b) in Georgia
-     ("Tbilisi, Georgia", "Batumi", any site of a multi-site list; onsite and hybrid included; the U.S.
-     state of Georgia does not count). Workable, Workday, iCIMS and SmartRecruiters also query
-     Tbilisi / Georgia postings for this. The title must also fall in one of the 16 role
-     families in `jobs/role_categories.py`: software engineering, DevOps & cloud, data & AI, design, product
-     & business analysis, project & program management, marketing, sales & success, finance & accounting,
-     HR & recruiting, customer support, operations & admin, healthcare, education, engineering & trades,
-     writing & media. `fetch_jobs --allow-region-remote` also keeps region-limited remote jobs ("Remote - US").
+   - **International imports** require an explicit worldwide remote location or hiring statement,
+     an eligible role, no conflicting restrictions and a public application form. Generic remote jobs
+     and international postings restricted to Georgia are excluded. The region override was removed.
+     Use `python manage.py fetch_jobs --international-only --no-ai-limit` for an international-only run.
+     This skips Georgian fetching and cleanup. It does not change the visibility setting for AI summaries.
+   - Jobs Every Hour provides the employer posting for each eligible listing. Display a visible
+     `source_name` link to `source_url` alongside each listing and use `apply_url` for applications.
+     Jobicy, Himalayas, RemoteJobs.org and Remotive retain their required links. Listings that link
+     to an intermediary are discarded. Each new feed is checked at most once per hour, Remotive every six hours.
+   - Direct ATS import is opt-in. Set `BRENEO_AUTHORIZED_BOARDS` only for companies authorizing reuse,
+     e.g. `[{"platform":"ashby","name":"Example","handle":"example"}]`. Supported platforms are
+     `greenhouse`, `lever` and `ashby`. Leave the list empty without permission.
    - jobs.ge is requested at most once every 5 seconds (its robots.txt `Crawl-delay`). Only listings not yet
      stored have their detail page opened, at most 600 per run (`JOBS_GE_MAX_DETAIL_FETCHES`, about 50
      minutes); the rest are picked up on later runs. jobs.ge has several thousand listings in these
@@ -75,16 +75,21 @@ If a run is still active when the next one is due, Railway skips the new run.
      only opens detail pages for new announcements. If jobs.ge answers 403/410/429, the run stops
      requesting it; listings already seen keep their stored copy.
 2. Upserts each job by `(platform, external_job_id)`, sets `is_active=True` and `last_seen_at=now`.
-3. For each source that returned data, jobs missing from today's feed are marked `is_active=False`
-   (hidden from the API). If a source fails or returns nothing, its jobs are left untouched.
-4. Fetched jobs not seen for **7 days** (`STALE_JOB_GRACE_DAYS`) are deleted.
-5. Exits with a non-zero code if no jobs were fetched at all, so the run shows as failed in Railway.
+3. Complete employer feeds hide missing positions. An empty verified list from Jobs Every Hour
+   can close positions for that employer only. Partial pages of aggregate feeds never close other listings.
+4. After seven days unseen, international listings are hidden and Georgian listings follow their
+   existing cleanup policy. Migration 0045 removes all retired We Work Remotely postings and hides old
+   unverified international imports. Both the web service and cron must use the new code.
+5. The command accepts a completed international pass with no eligible jobs. Inspect logs for failures.
 6. `enrich_jobs_ai` then sends active fetched jobs (newest first) to AI for a short summary,
    concise responsibilities and qualifications, and the required / preferred skills and tools.
    Each skill must be quoted from the posting, so tools from the company blurb are not stored.
    The result is kept until the title or description changes, so each posting is summarized once;
    `fetch_jobs` does not overwrite it. The API lists a fetched job only once its summary for the current
-   text is stored (employer jobs always); a posting the AI fails on 3 times is not retried.
+   text is stored. AI extracts up to 20 supported required skills. A short list or an empty
+   list is a completed result. The vacancy remains eligible for display and matching.
+   Below five distinct required skills the skill score is null and contributes no points.
+   A posting the AI fails on three times is not retried.
    - Providers: Groq's free models first, each paced to its 8K tokens/minute limit and set aside when it
      reaches its 200K tokens/day limit; then Gemini. A job is ~2.7K tokens, so Groq's free tier covers
      ~220 jobs a day and Gemini the rest. When both are used up the run stops and the remaining jobs

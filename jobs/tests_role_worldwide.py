@@ -9,7 +9,8 @@ from . import fetchers
 from . import role_categories as rc
 from .management.commands import fetch_jobs as fetch_jobs_cmd
 from .models import Company, Job
-from .remote_worldwide_filter import is_international_listing_allowed
+from .remote_worldwide_filter import is_remote_worldwide_listing
+from django.core.management.base import CommandError
 
 
 class RoleFamilyTests(SimpleTestCase):
@@ -66,10 +67,11 @@ def _intl_item(ext_id, title, location, description="Work from anywhere in the w
         "company": "Acme",
         "location": location,
         "description": description,
-        "apply_url": f"https://acme.example/jobs/{ext_id}",
+        "apply_url": f"https://job-boards.greenhouse.io/acme/jobs/{ext_id}",
         "platform": "greenhouse",
         "external_job_id": ext_id,
-        "raw": {},
+        "raw": {"direct_apply": True, "requires_registration": False,
+                "verified_form_url": f"https://job-boards.greenhouse.io/acme/jobs/{ext_id}"},
     }
 
 
@@ -95,7 +97,9 @@ class WorldwideDefaultTests(TestCase):
 
     def _run(self, *args):
         fake = lambda *a, **k: list(self.FEED)  # noqa: E731
-        with patch.object(fetch_jobs_cmd, "COMPANIES", [INTL_SOURCE]), patch.dict(
+        with patch.object(fetch_jobs_cmd.FormVerifier, "verify", return_value=True), patch.object(
+            fetch_jobs_cmd, "COMPANIES", [INTL_SOURCE]
+        ), patch.dict(
             fetch_jobs_cmd.PLATFORM_TO_FETCHER, {"greenhouse": fake}
         ):
             call_command("fetch_jobs", "--no-ai-limit", *args, stdout=StringIO())
@@ -104,13 +108,13 @@ class WorldwideDefaultTests(TestCase):
         return set(Job.objects.filter(platform="greenhouse", is_active=True)
                    .values_list("external_job_id", flat=True))
 
-    def test_default_keeps_placeless_remote_and_georgia_jobs(self):
+    def test_only_worldwide_positions_from_international_sources(self):
         self._run()
-        self.assertEqual(self._active_ids(), {"1", "4", "6", "7", "11"})
+        self.assertEqual(self._active_ids(), {"1", "4"})
 
-    def test_allow_region_remote_also_keeps_region_locked_remote(self):
-        self._run("--allow-region-remote")
-        self.assertEqual(self._active_ids(), {"1", "2", "4", "6", "7", "9", "10", "11"})
+    def test_region_bypass_is_removed(self):
+        with self.assertRaises(CommandError):
+            self._run("--allow-region-remote")
 
     def test_stored_region_locked_job_is_hidden(self):
         company = Company.objects.create(name="Acme", platform="greenhouse")
@@ -143,22 +147,23 @@ class PruneStoredInternationalJobsTests(TestCase):
         for job in (kept, usa, local):
             job.refresh_from_db()
         self.assertFalse(usa.is_active)
-        self.assertTrue(kept.is_active)
+        self.assertFalse(kept.is_active)
         self.assertTrue(local.is_active)
-        self.assertIn("Hid 1", out.getvalue())
+        self.assertIn("Hid 2", out.getvalue())
 
 
 class InternationalLocationRuleTests(SimpleTestCase):
     def _allowed(self, location, description="", **extra):
-        return is_international_listing_allowed(
+        return is_remote_worldwide_listing(
             {"title": "Engineer", "location": location, "description": description, **extra}
         )
 
-    def test_remote_without_a_place_is_kept(self):
-        for loc in ("Remote", "Remote (Global)", "Remote - Worldwide", "Anywhere", "Fully Remote"):
+    def test_only_explicit_worldwide_locations_are_kept(self):
+        for loc in ("Remote (Global)", "Remote - Worldwide", "Anywhere", "Home based - Worldwide"):
             with self.subTest(loc=loc):
                 self.assertTrue(self._allowed(loc))
-        self.assertTrue(self._allowed("", workplace_type="Remote"))
+        for loc in ("", "Remote", "Fully Remote"):
+            self.assertFalse(self._allowed(loc, workplace_type="Remote"))
 
     def test_remote_tied_to_a_place_is_dropped(self):
         for loc in ("Remote - US", "Remote, EMEA", "Remote (Canada)", "Remote - Kenya", "Remote - CET time zone",
@@ -170,12 +175,12 @@ class InternationalLocationRuleTests(SimpleTestCase):
         self.assertFalse(self._allowed("Remote", location_country="United States"))
         self.assertFalse(self._allowed("Remote", "Candidates must be authorized to work in the UK."))
 
-    def test_georgia_locations_are_kept_in_any_work_mode(self):
+    def test_georgia_exception_removed_for_international_sources(self):
         for loc in ("Tbilisi, Georgia", "Tbilisi", "Batumi, Georgia", "Remote - Tbilisi",
                     "Berlin, Germany / Tbilisi, Georgia"):
             with self.subTest(loc=loc):
-                self.assertTrue(self._allowed(loc, workplace_type="Onsite"))
-        self.assertTrue(self._allowed("", location_country="Georgia", workplace_type="Hybrid"))
+                self.assertFalse(self._allowed(loc, workplace_type="Onsite"))
+        self.assertFalse(self._allowed("", location_country="Georgia", workplace_type="Hybrid"))
         self.assertFalse(self._allowed("Atlanta, Georgia", workplace_type="Onsite"))
         # Workday "State - Site" rows: older code stored location_country="Georgia" on them.
         workday_raw = {"jobPostingInfo": {"country": {"descriptor": "United States of America"}}}

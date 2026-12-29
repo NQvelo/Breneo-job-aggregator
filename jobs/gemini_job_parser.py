@@ -15,12 +15,14 @@ from typing import Any
 
 from django.conf import settings
 
+from .skill_variants import MAX_AI_SKILLS, MIN_REQUIRED_SKILLS, distinct_ai_skills
+
 logger = logging.getLogger(__name__)
 
 # No artificial “6 bullet” cap: keep every distinct item (high ceiling avoids abuse-sized responses).
 MAX_RESPONSIBILITIES = 500
 MAX_QUALIFICATIONS = 500
-MAX_SKILLS = 20
+MAX_SKILLS = MAX_AI_SKILLS
 ITEM_MAX_LEN = 500
 
 # Flash model (override via GEMINI_MODEL)
@@ -105,12 +107,12 @@ def validate_and_normalize_parsed(data: Any) -> dict[str, list[str]]:
     return {
         "responsibilities": resp,
         "qualifications": qual,
-        "skills_required": skills[:MAX_SKILLS],
+        "skills_required": distinct_ai_skills(skills),
     }
 
 
 def _build_prompt(description: str, strict_retry: bool) -> str:
-    core = """You are a job posting extractor for Breneo. Input may be any language.
+    core = f"""You are a job posting extractor for Breneo. Input may be any language.
 
 Return ONLY a JSON object (no markdown fences, no commentary) with exactly these keys:
 "responsibilities", "qualifications", "skills_required"
@@ -125,7 +127,7 @@ LANGUAGE RULES:
 EXTRACTION RULES:
 - responsibilities: real job duties only (what the hire will do). Include EVERY distinct duty as its own string — do NOT limit the number of bullets; never truncate the list for brevity. No benefits, slogans, mission, marketing, HR fluff, company values, perks, salary, legal text, application instructions, contact info.
 - qualifications: years of experience, education, tools, languages, certifications, clearly stated soft skills if required. Include EVERY distinct requirement as its own string — do NOT limit the number of bullets; never truncate. No vague personality traits.
-- skills_required: programming languages, frameworks, libraries, cloud/DevOps tools, databases, platforms, explicit methodologies (CI/CD, Agile, Scrum) only if literally stated. Max 20 items, sorted alphabetically in English. No communication/teamwork/leadership as skills.
+- skills_required: programming languages, frameworks, libraries, cloud/DevOps tools, databases, platforms, explicit methodologies (CI/CD, Agile, Scrum) only if literally stated. Extract {MIN_REQUIRED_SKILLS} to {MAX_AI_SKILLS} distinct required skills, sorted alphabetically in English. Count aliases once. If fewer than {MIN_REQUIRED_SKILLS} are explicit, return only those. Never add guesses or preferred skills to reach the minimum. No communication/teamwork/leadership as skills.
 
 FILTER: Remove emails, phone numbers, hashtags, salary figures, legal/disclaimer text from all strings.
 
@@ -218,6 +220,10 @@ def apply_parsed_to_job(job, parsed: dict[str, list[str]]) -> None:
     job.responsibilities = _lines_to_bullet_text(parsed["responsibilities"]) or None
     job.qualifications = _lines_to_bullet_text(parsed["qualifications"]) or None
     job.skills_required = parsed["skills_required"]
+    # Preserve an explicit empty result on later saves, including after a reload.
+    raw = dict(job.raw or {})
+    raw["employer_submitted"] = {**(raw.get("employer_submitted") or {}), "skills_required": job.skills_required}
+    job.raw = raw
 
 
 def maybe_parse_employer_description_with_gemini(job) -> bool:

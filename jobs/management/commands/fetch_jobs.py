@@ -3,7 +3,7 @@ from django.db import connection
 from django.db.models import Q
 from django.utils import timezone
 from datetime import timedelta
-from django.conf import settings as django_settings
+import json
 from jobs.models import Company, Job, deadline_cutoff_ge
 from jobs.utils import parse_date, process_job_description, is_valid_benefits_text
 from jobs.job_posting_parser import parse_job_posting_for_db
@@ -13,10 +13,10 @@ from jobs.location_resolver import resolve_location
 from jobs.matching_normalizer import extract_visa_sponsorship, extract_work_authorization_required
 from jobs.industry_taxonomy import determine_industry_tags
 from jobs import fetchers
-from jobs.remote_worldwide_filter import (
-    is_georgia_location,
-    is_international_listing_allowed,
-    is_remote_listing,
+from jobs.remote_worldwide_filter import blocked_source, is_international_listing_allowed
+from jobs.worldwide_sources import (
+    APPROVED_ATS, FREE_FEEDS, JEH_EMPLOYERS, FormVerifier, fetch_free_feed,
+    fetch_jobs_every_hour, reserve_poll,
 )
 from jobs.role_categories import is_supported_role
 from jobs.ai_job_enrichment import ai_enrichment_enabled, ai_jobs_per_day, ai_pending_q
@@ -42,24 +42,26 @@ def get_logo_url(company_name: str, size=101) -> str:
     return f"https://img.logo.dev/name/{safe_name}?token={LOGO_DEV_PUBLIC_KEY}&size={size}&retina=true"
 
 
-def hide_disallowed_international_jobs(is_location_ok=None) -> int:
+def hide_disallowed_international_jobs() -> int:
     """
     Re-check every active international job against the location and role filters and hide the ones
     that fail (e.g. "USA - Remote, TX"). Covers rows saved under older rules and sources whose feed
     failed this run, which the per-feed "missing from feed" step does not touch.
     """
-    is_location_ok = is_location_ok or is_international_listing_allowed
     hide_ids = []
+    stale = timezone.now() - timedelta(days=STALE_JOB_GRACE_DAYS)
     qs = (
         Job.objects.filter(is_active=True)
         .exclude(platform__in=LOCAL_GE_PLATFORMS)
         .exclude(platform="employer")
-        .only("id", "title", "location", "location_country", "description", "workplace_type", "raw", "platform")
+        .only("id", "title", "location", "location_country", "description", "workplace_type", "work_mode", "raw", "platform", "apply_url", "deadline", "last_seen_at")
     )
     for job in qs.iterator(chunk_size=500):
         raw = job.raw if isinstance(job.raw, dict) else {}
         check = {
             "platform": job.platform,
+            "apply_url": job.apply_url,
+            "work_mode": job.work_mode,
             "title": job.title or "",
             "location": job.location or "",
             "location_country": job.location_country or "",
@@ -68,7 +70,9 @@ def hide_disallowed_international_jobs(is_location_ok=None) -> int:
             "raw": raw,
             "applicant_location_requirements": raw.get("applicantLocationRequirements"),
         }
-        if not is_location_ok(check) or not is_supported_role(check):
+        if (not is_international_listing_allowed(check) or not is_supported_role(check)
+                or not job.last_seen_at or job.last_seen_at < stale
+                or (job.deadline and job.deadline <= timezone.now())):
             hide_ids.append(job.id)
     if hide_ids:
         Job.objects.filter(id__in=hide_ids).update(is_active=False)
@@ -94,55 +98,28 @@ COMPANIES = [
     {"name": "HR.ge", "platform": "hr.ge", "dynamic_company": True},
     {"name": "MyJobs.ge", "platform": "myjobs.ge", "dynamic_company": True},
     {"name": "jobs.ss.ge", "platform": "jobs.ss.ge", "dynamic_company": True},
-    # Greenhouse Job Board API
-    {"name": "Intercom", "platform": "greenhouse", "handle": "intercom"},
-    {"name": "Figma", "platform": "greenhouse", "handle": "figma"},
-    {"name": "Stripe", "platform": "greenhouse", "handle": "stripe"},
-    {"name": "Cloudflare", "platform": "greenhouse", "handle": "cloudflare"},
-    {"name": "Reddit", "platform": "greenhouse", "handle": "reddit"},
-    {"name": "Xometry", "platform": "greenhouse", "handle": "xometry"},
-    # Lever Postings API
-    {"name": "Spotify", "platform": "lever", "handle": "spotify"},
-    {"name": "Binance", "platform": "lever", "handle": "binance"},
-    {"name": "Toptal", "platform": "lever", "handle": "toptal"},
-    # Ashby public job board GraphQL
-    {"name": "Ramp", "platform": "ashby", "handle": "ramp"},
-    {"name": "Linear", "platform": "ashby", "handle": "linear"},
-    {"name": "PostHog", "platform": "ashby", "handle": "posthog"},
-    {"name": "Zapier", "platform": "ashby", "handle": "zapier"},
-    {"name": "Supabase", "platform": "ashby", "handle": "supabase"},
-    {"name": "ElevenLabs", "platform": "ashby", "handle": "elevenlabs"},
-    {"name": "Cohere", "platform": "ashby", "handle": "cohere"},
-    {"name": "Vanta", "platform": "ashby", "handle": "vanta"},
-    {"name": "n8n", "platform": "ashby", "handle": "n8n"},
-    # Workable careers API (apply.workable.com/{handle})
-    {"name": "Sur", "platform": "workable", "handle": "surglobal"},
-    {"name": "CloudLinux", "platform": "workable", "handle": "cloudlinux-1"},
-    {"name": "Intellectsoft", "platform": "workable", "handle": "intellectsoft"},
-    # SmartRecruiters Posting API (remote postings only)
-    {"name": "Canva", "platform": "smartrecruiters", "handle": "Canva"},
-    {"name": "ServiceNow", "platform": "smartrecruiters", "handle": "ServiceNow"},
-    {"name": "Experian", "platform": "smartrecruiters", "handle": "Experian"},
-    {"name": "Devoteam", "platform": "smartrecruiters", "handle": "Devoteam"},
-    # Workday CXS API (url = public myworkdayjobs.com board)
-    {"name": "CrowdStrike", "platform": "workday", "url": "https://crowdstrike.wd5.myworkdayjobs.com/crowdstrikecareers"},
-    {"name": "Salesforce", "platform": "workday", "url": "https://salesforce.wd12.myworkdayjobs.com/External_Career_Site"},
-    {"name": "Red Hat", "platform": "workday", "url": "https://redhat.wd5.myworkdayjobs.com/jobs"},
-    {"name": "NVIDIA", "platform": "workday", "url": "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite"},
-    # iCIMS career portals
-    {"name": "SAS", "platform": "icims", "url": "https://careers-sas.icims.com"},
-    {"name": "HealthEdge", "platform": "icims", "url": "https://careers-healthedge.icims.com"},
-    {"name": "Cotiviti", "platform": "icims", "url": "https://careers-cotiviti.icims.com"},
-    # Remotive: remote board (still filtered to remote + tech)
-    {
-        "name": "Remotive",
-        "platform": "remotive",
-        "url": "https://remotive.com/api/remote-jobs",
-        "dynamic_company": True,
-    },
-    # We Work Remotely: tech-category RSS feeds (still filtered to remote + tech)
-    {"name": "We Work Remotely", "platform": "weworkremotely", "dynamic_company": True},
+    *({"name": name, "platform": platform, "dynamic_company": True}
+      for platform, (name, _) in FREE_FEEDS.items()),
+    *({"name": handle, "platform": "jobseveryhour", "handle": handle, "dynamic_company": True}
+      for handle in JEH_EMPLOYERS),
 ]
+
+
+def authorized_boards():
+    # Public ATS access alone does not establish permission to republish a company's jobs.
+    try:
+        boards = json.loads(os.environ.get("BRENEO_AUTHORIZED_BOARDS") or "[]")
+    except ValueError as exc:
+        raise CommandError("Invalid BRENEO_AUTHORIZED_BOARDS JSON") from exc
+    if not isinstance(boards, list):
+        raise CommandError("BRENEO_AUTHORIZED_BOARDS must be a JSON array")
+    for board in boards:
+        if (not isinstance(board, dict) or board.get("platform") not in APPROVED_ATS
+                or not re.fullmatch(r"[a-zA-Z0-9_-]+", board.get("handle") or "")
+                or not board.get("name") or blocked_source(board)):
+            raise CommandError("Invalid authorized employer board")
+        yield {k: board[k] for k in ("name", "platform", "handle")}
+
 
 # Local Georgian boards: their category IDs already scope the roles and jobs are mostly onsite in
 # Georgia, so they skip the worldwide-remote and English title filters applied to international sources.
@@ -199,21 +176,13 @@ def _compute_industry_tags(job_obj, raw_job_dict, created, logger_instance):
 PLATFORM_TO_FETCHER = {
     "greenhouse": fetchers.fetch_greenhouse,
     "lever": fetchers.fetch_lever,
-    "workable": fetchers.fetch_workable,
-    "workday": fetchers.fetch_workday,
-    "icims": fetchers.fetch_icims,
-    "smartrecruiters": fetchers.fetch_smartrecruiters,
-    "remotive": fetchers.fetch_remotive,
-    "adzuna": fetchers.fetch_adzuna,
-    "rss": fetchers.fetch_rss,
+    "jobseveryhour": fetch_jobs_every_hour,
+    **{platform: fetch_free_feed for platform in FREE_FEEDS},
     "jobs.ge": fetchers.fetch_jobs_ge_listings,
     "hr.ge": fetchers.fetch_hr_ge,
     "myjobs.ge": fetchers.fetch_myjobs_ge,
     "jobs.ss.ge": fetchers.fetch_jobs_ss_ge,
-    "weworkremotely": fetchers.fetch_weworkremotely,
-    "career_page": fetchers.fetch_generic_career_page,
     "ashby": fetchers.fetch_ashby,
-    "linkedin": fetchers.fetch_linkedin,
 }
 
 # Fetched jobs missing from their feed for this long are deleted. Employer jobs are never touched.
@@ -223,6 +192,8 @@ class Command(BaseCommand):
     help = "Fetch jobs from configured companies and store/update in DB"
 
     def add_arguments(self, parser):
+        parser.add_argument("--international-only", action="store_true",
+                            help="Skip Georgian imports and their stale-job cleanup.")
         parser.add_argument(
             "--max-jobs",
             type=int,
@@ -236,14 +207,6 @@ class Command(BaseCommand):
             help="Delete all jobs before fetching (companies are kept).",
         )
         parser.add_argument(
-            "--allow-region-remote",
-            action="store_true",
-            help=(
-                "Also keep international remote jobs limited to a country or region (e.g. 'Remote - US'). "
-                "Default keeps only remote jobs open worldwide. Georgian boards are never filtered this way."
-            ),
-        )
-        parser.add_argument(
             "--no-ai-limit",
             action="store_true",
             help=(
@@ -255,11 +218,11 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         max_jobs = options.get("max_jobs")
         purge_jobs = options.get("purge_jobs")
-        allow_region_remote = options.get("allow_region_remote")
-        if allow_region_remote:
-            is_remote_ok = lambda j: is_remote_listing(j) or is_georgia_location(j)  # noqa: E731
-        else:
-            is_remote_ok = is_international_listing_allowed
+        international_only = options.get("international_only")
+        if international_only and purge_jobs:
+            raise CommandError("Cannot combine --international-only with --purge-jobs")
+        approved = list(authorized_boards())
+        verifier = FormVerifier()
         try:
             # Verify database connection
             from django.db import connection
@@ -275,11 +238,8 @@ class Command(BaseCommand):
                 )
                 logger.info("Purged all jobs before fetch (%s rows)", deleted)
             self.stdout.write(
-                "  Filter: international → "
-                + ("remote (any region) or in Georgia" if allow_region_remote
-                   else "remote with no country in the location, or in Georgia")
-                + " + supported role families; Georgian boards (jobs.ge, hr.ge, myjobs.ge, jobs.ss.ge)"
-                + " → matching categories"
+                "  International: verified worldwide remote, public application form, supported roles."
+                " Georgian boards: local categories."
             )
             logger.info("Starting job fetch command")
             
@@ -289,12 +249,9 @@ class Command(BaseCommand):
             logger.error(error_msg)
             sys.exit(1)
         
-        try:
-            hidden = hide_disallowed_international_jobs(is_remote_ok)
-            if hidden:
-                self.stdout.write(f"  ⊘ Hid {hidden} stored international job(s) that fail the location / role filter")
-        except Exception as e:
-            logger.exception("Failed to re-check stored international jobs: %s", e)
+        hidden = hide_disallowed_international_jobs()
+        if hidden:
+            self.stdout.write(f"  Hid {hidden} ineligible international job(s)")
 
         # New jobs are capped to what the free AI quota can summarize today. International sources
         # (a few new jobs a day) go first; the Georgian boards split what is left.
@@ -320,7 +277,9 @@ class Command(BaseCommand):
         errors = []
         stop_fetching = False
         local_owner: dict = {}
-        companies = sorted(COMPANIES, key=lambda c: c.get("platform") in LOCAL_GE_PLATFORMS)
+        companies = sorted([*COMPANIES, *approved], key=lambda c: c.get("platform") in LOCAL_GE_PLATFORMS)
+        if international_only:
+            companies = [c for c in companies if c["platform"] not in LOCAL_GE_PLATFORMS]
         local_left = sum(1 for c in companies if c.get("platform") in LOCAL_GE_PLATFORMS)
         # International sources get at most this share; what they leave goes to the Georgian boards.
         intl_left = None
@@ -328,10 +287,19 @@ class Command(BaseCommand):
             share_pct = min(100, max(0, int(os.environ.get("AI_INTERNATIONAL_SHARE", "50"))))
             intl_left = new_budget * share_pct // 100 if local_left else new_budget
 
+        polled = False
         for comp in companies:
             if stop_fetching:
                 break
             platform = comp.get("platform")
+            if blocked_source(comp) or platform not in PLATFORM_TO_FETCHER:
+                continue
+            if platform in FREE_FEEDS or platform == "jobseveryhour":
+                key = f"{platform}:{comp['handle']}" if platform == "jobseveryhour" else platform
+                polled = True
+                if not reserve_poll(key):
+                    self.stdout.write(f"  {key}: respecting polling interval")
+                    continue
             company_name = comp.get("name")
             company_logo = get_logo_url(company_name)
             if new_budget is None:
@@ -344,24 +312,11 @@ class Command(BaseCommand):
             # Boards that open a page per job stop once the share is covered (some pages are skipped as thin).
             detail_cap = None if new_share is None else (2 * new_share + 5 if new_share else 0)
 
-            # Ensure company exists before fetching jobs
-            company_obj, created = Company.objects.get_or_create(
-                name=company_name,
-                defaults={
-                    "logo": company_logo,
-                    "platform": platform,
-                }
-            )
-            # Update company if platform or logo changed
-            updated_company = False
-            if not company_obj.logo:
-                company_obj.logo = company_logo
-                updated_company = True
-            if company_obj.platform != platform:
-                company_obj.platform = platform
-                updated_company = True
-            if updated_company:
-                company_obj.save()
+            company_obj = None
+            if not comp.get("dynamic_company"):
+                company_obj, _ = Company.objects.get_or_create(
+                    name=company_name, defaults={"logo": company_logo, "platform": platform}
+                )
 
             logger.info("Fetching jobs for %s (%s)", company_name, platform)
             self.stdout.write(f"Fetching jobs for {company_name} ({platform})...")
@@ -373,45 +328,12 @@ class Command(BaseCommand):
                 continue
 
             try:
-                if platform == "smartrecruiters":
-                    jobs_data = fetcher(
-                        comp.get("handle"),
-                        company_name,
-                        logo=company_logo,
-                        remote_only=comp.get("remote_only", True),
-                    )
-                elif platform == "remotive":
-                    jobs_data = fetcher(
-                        comp.get("url"),
-                        company_name,
-                        company_logo,
-                    )
-                elif platform == "adzuna":
-                    jobs_data = fetcher(
-                        company_name,
-                        comp.get("handle") or "remote",
-                        company_logo,
-                    )
-                elif platform == "workable":
-                    jobs_data = fetcher(
-                        comp.get("handle"),
-                        company_name,
-                        logo=company_logo,
-                        remote_only=comp.get("remote_only", True),
-                    )
-                elif platform in ("workday", "icims"):
-                    jobs_data = fetcher(
-                        comp.get("url"),
-                        company_name,
-                        logo=company_logo,
-                        remote_only=comp.get("remote_only", True),
-                    )
-                elif platform in ("greenhouse", "lever", "ashby"):
+                if platform in FREE_FEEDS:
+                    jobs_data = fetcher(platform)
+                elif platform == "jobseveryhour":
+                    jobs_data = fetcher(comp["handle"])
+                elif platform in APPROVED_ATS:
                     jobs_data = fetcher(comp.get("handle"), company_name)
-                elif platform == "linkedin":
-                    api_url = comp.get("url") or getattr(django_settings, "LINKEDIN_JOBS_API_URL", None)
-                    api_key = comp.get("api_key") or getattr(django_settings, "LINKEDIN_JOBS_API_KEY", None)
-                    jobs_data = fetcher(api_url, company_name, api_key=api_key) if api_url else []
                 elif platform == "jobs.ge":
                     cap = {} if detail_cap is None else {"max_detail_fetches": detail_cap}
                     jobs_data = fetcher(
@@ -429,7 +351,7 @@ class Command(BaseCommand):
                         known_ids=_stored_detail_ids(platform),
                         max_detail_fetches=detail_cap,
                     )
-                elif platform in ("myjobs.ge", "jobs.ss.ge", "weworkremotely"):
+                elif platform in ("myjobs.ge", "jobs.ss.ge"):
                     jobs_data = fetcher(company_name=company_name, logo=company_logo)
                 else:
                     jobs_data = fetcher(comp.get("url") or comp.get("handle"), company_name)
@@ -440,7 +362,7 @@ class Command(BaseCommand):
                 errors.append(error_msg)
                 continue
 
-            if not jobs_data:
+            if not jobs_data and platform != "jobseveryhour":
                 self.stdout.write(self.style.WARNING(f"  ⊘ No jobs found for {company_name}"))
                 continue
 
@@ -453,6 +375,8 @@ class Command(BaseCommand):
             batch_size = 50
             for idx, j in enumerate(jobs_data):
                 try:
+                    if blocked_source(j):
+                        continue
                     ext_id = j.get("external_job_id") or j.get("apply_url")
                     if ext_id is not None:
                         ext_id = str(ext_id).strip()[:255]
@@ -467,10 +391,16 @@ class Command(BaseCommand):
                             local_key = _local_job_key(j)
                             if local_owner.setdefault(local_key, platform) != platform:
                                 continue
-                    elif not j.get("seen_only"):
-                        if not is_remote_ok(j):
+                    else:
+                        if j.get("detail_failed"):
+                            company_complete = False
                             continue
-                        if not is_supported_role(j):
+                        if (j.get("seen_only") or j.get("platform") != platform
+                                or not is_supported_role(j) or not verifier.verify(j)
+                                or not is_international_listing_allowed(j)):
+                            Job.objects.filter(platform=platform, external_job_id=ext_id, is_active=True).update(
+                                is_active=False
+                            )
                             continue
 
                     # Listed in the feed, but details were not loaded (already stored, over the
@@ -527,7 +457,7 @@ class Command(BaseCommand):
                     raw_apply = (j.get("apply_url") or "").strip()
                     # For most platforms the listing URL doubles as apply_url; for jobs.ge
                     # we only store a real registration link (or leave empty when email-only).
-                    if not raw_apply and platform != "jobs.ge":
+                    if not raw_apply and platform in LOCAL_GE_PLATFORMS and platform != "jobs.ge":
                         raw_apply = (ext_id or "").strip()
                     if len(raw_apply) > 2048:
                         raw_apply = raw_apply[:2048]
@@ -544,9 +474,15 @@ class Command(BaseCommand):
                         "apply_url": raw_apply or None,
                         "apply_email": raw_apply_email,
                         "raw": j.get("raw") or {},
-                        "is_active": True,
+                        "is_active": platform in LOCAL_GE_PLATFORMS,
                         "last_seen_at": run_started_at,
                     }
+                    if platform not in LOCAL_GE_PLATFORMS:
+                        defaults.update(workplace_type="Remote", deadline=j.get("deadline"))
+                    if "salary" in j:
+                        defaults["salary"] = str(j["salary"] or "").strip()[:500] or None
+                    if j.get("workplace_type") and platform in LOCAL_GE_PLATFORMS:
+                        defaults["workplace_type"] = j["workplace_type"]
                     if resolved.country_authoritative:
                         defaults["location_country"] = resolved.country
                         defaults["location_region"] = resolved.region
@@ -649,7 +585,6 @@ class Command(BaseCommand):
                             logger.warning(f"Failed to process job description for {job_obj.title}: {e}")
 
                     # Always populate matching fields for this fetched job (work_mode, seniority, role_category, skills, etc.)
-                    norm_applied = False
                     if job_obj.title and (job_obj.description or job_obj.qualifications):
                         try:
                             norm = normalize_job_fields(
@@ -660,7 +595,6 @@ class Command(BaseCommand):
                                 source_platform=platform,
                                 explicit_country=explicit_country,
                             )
-                            norm_applied = True
                             job_obj.work_mode = norm.get("work_mode", "unknown")
                             # Seniority is resolved on save from the stored field, then the title.
                             job_obj.role_category = norm.get("role_category")
@@ -706,36 +640,18 @@ class Command(BaseCommand):
                             _compute_industry_tags(job_obj, j, created, logger)
                             job_obj.save(update_fields=["industry_tags"])
 
-                    # International hybrid / onsite jobs are only kept in Georgia.
-                    if (
-                        platform not in LOCAL_GE_PLATFORMS
-                        and norm_applied
-                        and job_obj.work_mode in ("hybrid", "onsite")
-                        and not is_georgia_location({
-                            "location": job_obj.location or j.get("location") or "",
-                            "location_country": job_obj.location_country or "",
-                            "description": job_obj.description,
-                            "platform": platform,
-                        })
-                    ):
-                        job_obj.delete()
-                        continue
-
-                    # Final guard re-checks the normalized row with the same location filter.
+                    # Publish only after normalization and rechecking the persisted evidence.
                     if platform not in LOCAL_GE_PLATFORMS:
                         check = {
-                            "platform": platform,
-                            "title": job_obj.title or "",
-                            "location": job_obj.location or j.get("location") or "",
-                            "location_country": job_obj.location_country or "",
-                            "description": job_obj.description or j.get("description") or "",
-                            "workplace_type": job_obj.workplace_type or j.get("workplace_type"),
-                            "raw": job_obj.raw if isinstance(job_obj.raw, dict) else (j.get("raw") or {}),
-                            "applicant_location_requirements": j.get("applicant_location_requirements"),
+                            **j, "location": job_obj.location, "location_country": job_obj.location_country,
+                            "workplace_type": job_obj.workplace_type, "work_mode": job_obj.work_mode,
+                            "apply_url": job_obj.apply_url, "raw": job_obj.raw,
                         }
-                        if not is_remote_ok(check):
-                            job_obj.delete()
+                        if not is_international_listing_allowed(check):
                             continue
+                        Job.objects.filter(pk=job_obj.pk).update(
+                            is_active=True, work_mode="remote", workplace_type="Remote"
+                        )
 
                     found_ids.add(ext_id)
                     total += 1
@@ -754,6 +670,7 @@ class Command(BaseCommand):
                         logger.debug(f"Processed batch of {batch_size} jobs for {company_name}")
 
                 except Exception as e:
+                    company_complete = False
                     error_msg = f"Failed to save job {j.get('title')}: {str(e)}"
                     logger.exception(error_msg)
                     errors.append(error_msg)
@@ -762,16 +679,18 @@ class Command(BaseCommand):
             # skip when --max-jobs stopped mid-company to avoid wrong inactive flags).
             # The feed was non-empty, so an empty found_ids means nothing passed the filters.
             try:
-                if company_complete:
-                    if comp.get("dynamic_company"):
+                if company_complete and platform not in FREE_FEEDS:
+                    if platform == "jobseveryhour":
+                        qs = Job.objects.filter(platform=platform, raw__feed=comp["handle"])
+                    elif comp.get("dynamic_company"):
                         qs = Job.objects.filter(platform=platform)
                     else:
                         qs = Job.objects.filter(platform=platform, company=company_obj)
-                    # Jobs stay visible until the day after their deadline, even if gone from the feed.
+                    if platform in LOCAL_GE_PLATFORMS:
+                        qs = qs.exclude(deadline__gte=deadline_cutoff_ge(run_started_at))
                     inactive_count = (
                         qs.filter(is_active=True)
                         .exclude(external_job_id__in=found_ids)
-                        .exclude(deadline__gte=deadline_cutoff_ge(run_started_at))
                         .update(is_active=False)
                     )
                     if inactive_count > 0:
@@ -790,18 +709,19 @@ class Command(BaseCommand):
                 self.stdout.write(f"  ⊘ Left {skipped_new} new job(s) for a later run (AI daily capacity)")
             self.stdout.write(self.style.SUCCESS(f"  ✓ Fetched {company_job_count} jobs for {company_name}"))
 
-        # Delete fetched jobs that have been missing from their feed for the whole grace period.
-        # Covers removed companies and sources that keep failing; employer jobs are excluded.
+        # Preserve international history, and retain the existing Georgian cleanup policy.
         try:
             stale_cutoff = run_started_at - timedelta(days=STALE_JOB_GRACE_DAYS)
             stale_qs = (
-                Job.objects.filter(platform__in=PLATFORM_TO_FETCHER.keys())
+                Job.objects.filter(platform__in=LOCAL_GE_PLATFORMS)
                 .filter(
                     Q(last_seen_at__lt=stale_cutoff)
                     | Q(last_seen_at__isnull=True, fetched_at__lt=stale_cutoff)
                 )
                 .exclude(deadline__gte=deadline_cutoff_ge(run_started_at))
             )
+            if international_only:
+                stale_qs = stale_qs.none()
             deleted_count, _ = stale_qs.delete()
             if deleted_count > 0:
                 self.stdout.write(self.style.WARNING(
@@ -834,7 +754,7 @@ class Command(BaseCommand):
             for error in errors[:5]:  # Show first 5 errors
                 logger.error(error)
         
-        if total > 0 or seen_total > 0 or held_back_total > 0:
+        if total > 0 or seen_total > 0 or held_back_total > 0 or (polled and not errors):
             self.stdout.write(self.style.SUCCESS(
                 f"✓ Successfully fetched/updated {total} jobs ({seen_total} more still listed, unchanged;"
                 f" {held_back_total} new left for later runs)"

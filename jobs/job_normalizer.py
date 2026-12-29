@@ -279,11 +279,14 @@ def extract_skills(
     }
 
 
-# --- Work mode (English only) ---
+# Check mixed and negative arrangements before generic "remote".
 _WORK_MODE_PATTERNS = [
-    (r"\bremote\b|remotely|work from home|wfh|distributed|fully remote", "remote"),
-    (r"\bhybrid\b|partially remote|flex remote", "hybrid"),
-    (r"\bon-?site\b|in-?office\b|onsite\b|in-person\b|office-based", "onsite"),
+    (r"\bhybrid\b|partially remote|flex remote|ჰიბრიდულ|ოფისში.{0,30}დისტანციურად|დისტანციურად.{0,30}ოფისში", "hybrid"),
+    (r"\b(?:no|not|non)[ -]remote\b|on[ -]?site only|office only|მხოლოდ ოფის", "onsite"),
+    (r"\bremote\b(?!\s+(?:support|desktop|access|assistance|learning))|remotely|work from home|\bwfh\b|სახლიდან მუშაობ", "remote"),
+    (r"(?:სრულად|მუშაობა|შესასრულებელია|სამუშაო (?:ფორმატი|ადგილი|გრაფიკი|განრიგი|რეჟიმი)|ადგილმდებარეობა)\s*[:–-]?\s*დისტანციურ|დისტანციური (?:სამუშაო|მუშაობა|პოზიცია)|დისტანციურად მუშაობ", "remote"),
+    (r"^დისტანციური$", "remote"),
+    (r"\bon[ -]?site\b|\bin[ -]?office\b|\bin-person\b|office-based|ოფისიდან მუშაობ|სამუშაო ფორმატი\s*[:–-]?\s*ოფის", "onsite"),
 ]
 
 
@@ -578,7 +581,9 @@ def normalize_job_fields(
     }
 
 
-def get_skill_alias_index() -> dict[str, str]:
+def get_skill_alias_index(*, unambiguous=False) -> dict[str, str]:
     """Return alias -> canonical mapping for fast lookup."""
     _ensure_catalog_loaded()
+    if unambiguous:
+        return {k: v for k, v in _SKILL_ALIAS_INDEX.items() if k not in _IGNORED_ALIASES}
     return dict(_SKILL_ALIAS_INDEX)

@@ -129,8 +129,10 @@ def fetch_lever(handle, company_name, logo=None):
         data = r.json()
         for job in data:
             job_id = job.get("id") or job.get("uuid") or job.get("postingId")
-            hosted_url = job.get("hostedUrl") or job.get("applyUrl") or job.get("url")
-            html_desc = job.get("description") or ""
+            hosted_url = job.get("applyUrl")
+            html_desc = "\n".join([job.get("description") or "",
+                                   *(part.get("content") or "" for part in (job.get("lists") or [])),
+                                   job.get("additional") or ""])
             text_desc = clean_html_to_text(html_desc)
             jobs.append({
                 "title": job.get("text") or job.get("title") or "",
@@ -631,7 +633,8 @@ def _jobs_ge_extract_location(description: str) -> tuple[str | None, str]:
                 if head.lower() == en_name.lower():
                     return en_name, "Georgia"
 
-    if re.search(r"(?i)(?:\bremote\b|დისტანციურ|მუშაობა დისტანც)", text[:2000]):
+    from .job_normalizer import extract_work_mode
+    if extract_work_mode(text[:2000], None, None) == "remote":
         # Only if no onsite city was found above
         return "Remote", "Georgia"
 
@@ -1146,123 +1149,16 @@ def fetch_jobs_ge_listings(
 
 
 def fetch_ashby(handle: str, company_name: str, logo=None):
-    """
-    Fetch jobs from AshbyHQ public job board.
-
-    List endpoint returns brief postings (title/location/workplaceType). Detail pages
-    expose description + schema.org applicantLocationRequirements (country eligibility).
-    """
-    import httpx
-    logo = logo or get_logo_url(company_name)
-    list_url = "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiJobBoardWithTeams"
-    list_payload = {
-        "operationName": "ApiJobBoardWithTeams",
-        "variables": {"organizationHostedJobsPageName": handle},
-        "query": """
-        query ApiJobBoardWithTeams($organizationHostedJobsPageName: String!) {
-          jobBoardWithTeams(
-            organizationHostedJobsPageName: $organizationHostedJobsPageName
-          ) {
-            jobPostings {
-              id
-              title
-              locationName
-              employmentType
-              workplaceType
-            }
-          }
-        }
-        """,
-    }
-
-    jobs = []
-    try:
-        r = httpx.post(list_url, json=list_payload, timeout=25, headers=HEADERS)
-        r.raise_for_status()
-        data = r.json()
-        if data.get("errors"):
-            logger.warning("Ashby GraphQL errors for %s: %s", company_name, data["errors"])
-        board = (data.get("data") or {}).get("jobBoardWithTeams") or {}
-        postings = board.get("jobPostings") or []
-
-        for j in postings:
-            job_id = str(j.get("id") or "").strip()
-            if not job_id:
-                continue
-            title = (j.get("title") or "").strip()
-            location = (j.get("locationName") or "").strip()
-            workplace = (j.get("workplaceType") or "").strip()
-            detail_url = f"https://jobs.ashbyhq.com/{handle}/{job_id}"
-
-            # Skip obvious onsite/hybrid before hitting detail pages — they can't pass
-            # the remote filter.
-            wt_l = workplace.lower()
-            loc_l = location.lower()
-            looks_remote = wt_l == "remote" or "remote" in loc_l or "distributed" in loc_l
-            if wt_l in {"onsite", "hybrid"} and not looks_remote:
-                continue
-            if not looks_remote and wt_l and wt_l != "remote":
-                continue
-            if not looks_remote and location and "remote" not in loc_l:
-                # City-only listings without Remote workplaceType
-                continue
-
-            description = ""
-            applicant_reqs = None
-            try:
-                detail_r = httpx.get(
-                    detail_url,
-                    timeout=20,
-                    headers=JOBS_GE_HEADERS,
-                    follow_redirects=True,
-                )
-                detail_r.raise_for_status()
-                detail_soup = BeautifulSoup(detail_r.content, "html.parser")
-                for script in detail_soup.select('script[type="application/ld+json"]'):
-                    raw_json = script.string or script.get_text() or ""
-                    try:
-                        ld = json.loads(raw_json)
-                    except Exception:
-                        continue
-                    if not isinstance(ld, dict):
-                        continue
-                    if not (ld.get("description") or ld.get("applicantLocationRequirements") is not None):
-                        continue
-                    description = clean_html_to_text(ld.get("description") or description)
-                    applicant_reqs = ld.get("applicantLocationRequirements") or applicant_reqs
-                    if ld.get("jobLocationType") == "TELECOMMUTE" and not workplace:
-                        workplace = "Remote"
-                    break
-                if not description:
-                    description = clean_html_to_text(
-                        detail_soup.select_one("[class*='description'], main, article") or ""
-                    )
-            except Exception as e:
-                logger.warning("Ashby detail fetch failed for %s (%s): %s", company_name, job_id, e)
-
-            jobs.append({
-                "title": title,
-                "company": company_name,
-                "location": location,
-                "description": description,
-                "apply_url": detail_url,
-                "external_job_id": job_id,
-                "posted_at": None,
-                "platform": "ashby",
-                "workplace_type": workplace or None,
-                "applicant_location_requirements": applicant_reqs,
-                "raw": {
-                    **j,
-                    "applicantLocationRequirements": applicant_reqs,
-                    "source_url": detail_url,
-                },
-                "logo": logo,
-            })
-
-    except Exception:
-        logger.exception("Ashby fetch failed for %s", company_name)
-
-    return jobs
+    """Public listed jobs for an employer that authorized syndication."""
+    data = safe_get(f"https://api.ashbyhq.com/posting-api/job-board/{handle}", timeout=20).json()
+    return [{
+        "platform": "ashby", "external_job_id": job["id"], "company": company_name,
+        "title": job["title"], "location": job.get("location"),
+        "workplace_type": job.get("workplaceType"),
+        "description": job.get("descriptionPlain") or clean_html_to_text(job.get("descriptionHtml")),
+        "posted_at": parse_date(job.get("publishedAt")), "apply_url": job.get("applyUrl"),
+        "raw": job, "logo": logo,
+    } for job in data["jobs"] if job.get("isListed") is True and job.get("isRemote") is True]
 
 
 def fetch_linkedin(jobs_api_url, company_name, api_key=None, logo=None):
@@ -1468,71 +1364,6 @@ def fetch_remotive(api_url: str | None, aggregate_name: str, logo: str | None = 
     return jobs
 
 
-WWR_TECH_FEEDS = [
-    f"https://weworkremotely.com/categories/{slug}.rss"
-    for slug in (
-        "remote-full-stack-programming-jobs",
-        "remote-back-end-programming-jobs",
-        "remote-front-end-programming-jobs",
-        "remote-programming-jobs",
-        "remote-devops-sysadmin-jobs",
-        "remote-design-jobs",
-        "remote-product-jobs",
-    )
-]
-
-
-def fetch_weworkremotely(feed_urls=None, company_name="We Work Remotely", logo=None) -> list:
-    """
-    We Work Remotely public RSS feeds (tech categories only). Titles are "Company: Role";
-    <region> holds hiring eligibility ("Anywhere in the World", "USA Only", ...).
-    """
-    logo = logo or get_logo_url(company_name)
-    jobs: list = []
-    seen: set = set()
-    for feed_url in feed_urls or WWR_TECH_FEEDS:
-        try:
-            r = httpx.get(feed_url, headers=JOBS_GE_HEADERS, timeout=25, follow_redirects=True)
-            r.raise_for_status()
-            feed = feedparser.parse(r.content)
-        except Exception:
-            logger.exception("We Work Remotely feed failed: %s", feed_url)
-            continue
-        for e in feed.entries:
-            link = (e.get("link") or e.get("id") or "").strip()
-            if not link or link in seen:
-                continue
-            seen.add(link)
-            full_title = (e.get("title") or "").strip()
-            employer, _, role = full_title.partition(": ")
-            if not role:
-                employer, role = company_name, full_title
-            region = (e.get("region") or "").strip()
-            media = e.get("media_content") or []
-            jobs.append({
-                "title": role.strip(),
-                "company": employer.strip() or company_name,
-                "location": f"Remote · {region}" if region else "Remote",
-                "description": clean_html_to_text(e.get("summary") or e.get("description") or ""),
-                "apply_url": link,
-                "posted_at": parse_date(e.get("published")),
-                "deadline": _parse_deadline(e.get("expires_at")),
-                "platform": "weworkremotely",
-                "workplace_type": "Remote",
-                "external_job_id": link.rstrip("/").rsplit("/", 1)[-1],
-                "raw": {
-                    "source": "We Work Remotely",
-                    "region": region,
-                    "category": [t.get("term") for t in e.get("tags") or []],
-                    "type": e.get("type"),
-                    "skills": e.get("skills"),
-                    "expires_at": e.get("expires_at"),
-                },
-                "logo": (media[0].get("url") if media else None) or get_logo_url(employer or company_name),
-            })
-    return jobs
-
-
 HR_GE_API = "https://api.p.hr.ge/public-portal/tenant/1/api/v3"
 HR_GE_IT_SPECIALIZATION = "738"
 # hr.ge specializations matching the role families in jobs/role_categories.py:
@@ -1636,6 +1467,8 @@ def fetch_hr_ge(
                     "employment_form": work_form,
                     "salary_from": detail.get("salaryFrom"),
                     "salary_to": detail.get("salaryTo"),
+                    "salary_currency": detail.get("salaryCurrency") or detail.get("currency"),
+                    "salary_period": detail.get("salaryPeriod"),
                 },
                 "logo": item.get("logoFilename") or detail.get("customerLogoUrl") or get_logo_url(employer or company_name),
             })
@@ -1709,6 +1542,8 @@ def fetch_myjobs_ge(
                         "employment_type": v.get("employment_type"),
                         "salary_from": v.get("salary_from"),
                         "salary_to": v.get("salary_to"),
+                        "salary_currency": v.get("salaryCurrency") or v.get("salary_currency") or v.get("currency"),
+                        "salary_period": v.get("salaryPeriod") or v.get("salary_period"),
                     },
                     "logo": get_logo_url(employer) if employer else logo,
                 })
@@ -1802,6 +1637,8 @@ def fetch_jobs_ss_ge(
                             "deadline": v.get("endDate"),
                             "salary_from": v.get("salaryFrom"),
                             "salary_to": v.get("salaryTo"),
+                            "salary_currency": v.get("salaryCurrency") or v.get("salary_currency") or v.get("currency"),
+                            "salary_period": v.get("salaryPeriod") or v.get("salary_period"),
                         },
                         "logo": v.get("logo") or (get_logo_url(employer) if employer else logo),
                     })

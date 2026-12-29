@@ -222,3 +222,29 @@ def has_stored_skills(skills) -> bool:
     if not isinstance(skills, list):
         return False
     return any(isinstance(item, str) and item.strip() for item in skills)
+
+
+# The scoring threshold applies to distinct, normalized job requirements,
+# independently of the number of skills in a candidate's profile.
+MIN_REQUIRED_SKILLS = 5
+MAX_AI_SKILLS = 20
+
+
+def required_skills(values):
+    """Only nonempty skill names can contribute to job eligibility."""
+    if not isinstance(values, list):
+        return []
+    return normalize_skill_list([v for v in values if isinstance(v, str)])
+
+
+def distinct_ai_skills(values):
+    """Keep original display names, counting scoring aliases only once."""
+    if not isinstance(values, list):
+        return []
+    unique = {}
+    for value in values:
+        if isinstance(value, str) and (key := normalize_skill_name(value)):
+            unique.setdefault(key, value.strip())
+        if len(unique) >= MAX_AI_SKILLS:
+            break
+    return list(unique.values())

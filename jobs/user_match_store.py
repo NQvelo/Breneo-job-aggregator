@@ -13,11 +13,13 @@ from django.utils import timezone
 from .applied_jobs import active_applied_job_ids
 from .match_candidates import _CARD_FIELDS, candidate_jobs
 from .match_score import MatchScore, UserSnapshot, parse_snapshot, score_job
+from .skill_variants import MIN_REQUIRED_SKILLS, required_skills
 from .models import JOB_DEADLINE_TZ, Job, UserJobMatch, UserMatchSnapshot, visible_jobs_q
 
 
 def snapshot_payload(snapshot: UserSnapshot) -> dict:
     return {
+        "minimumSkillsForScore": MIN_REQUIRED_SKILLS,
         "userId": snapshot.user_id,
         "profileVersion": snapshot.profile_version,
         "skills": snapshot.skills,
@@ -91,7 +93,8 @@ def merge_ranked(user_id: str, scope: str, snapshot: UserSnapshot, ranked, resco
         return
 
     existing = (
-        UserJobMatch.objects.filter(user_id=user_id, scope=scope)
+        UserJobMatch.objects.filter(user_id=user_id, scope=scope,
+                                    job_id__in=Job.objects.filter(visible_jobs_q()).values("pk"))
         .exclude(job_id__in=seen)
         .select_related("job")
     )
@@ -116,9 +119,10 @@ def merge_ranked(user_id: str, scope: str, snapshot: UserSnapshot, ranked, resco
         )
 
 
-def stored_payloads(user_id: str, scope: str, request=None) -> list[dict]:
+def stored_payloads(snapshot: UserSnapshot, scope: str, request=None) -> list[dict]:
     from .internal_match_views import job_match_payload
 
+    user_id = snapshot.user_id
     only_fields = [
         "match_percent",
         "skills_percent",
@@ -149,6 +153,10 @@ def stored_payloads(user_id: str, scope: str, request=None) -> list[dict]:
             experience_percent=match.experience_percent,
             industry_percent=match.industry_percent,
         )
+        # Preserve daily scores unless the job crossed the skills threshold.
+        scorable = len(required_skills(job.skills_required)) >= MIN_REQUIRED_SKILLS
+        if scorable != (score.skills_percent is not None):
+            score = score_job(job, snapshot)
         posted = job.posted_at
         posted_key = posted.timestamp() if posted is not None else float("-inf")
         ranked.append((score.match_percent, posted_key, job.id, job_match_payload(job, score, request)))
@@ -174,7 +182,10 @@ def refresh_matches(snapshot: UserSnapshot, scope: str, limit: int, rescore_exis
 
 def matches_for_request(snapshot: UserSnapshot, scope: str, limit: int, request=None) -> list[dict]:
     profile = UserMatchSnapshot.objects.filter(user_id=snapshot.user_id, scope=scope).first()
-    profile_changed = profile is None or profile.profile_version != snapshot.profile_version
+    profile_changed = (
+        profile is None or profile.profile_version != snapshot.profile_version
+        or profile.snapshot.get("minimumSkillsForScore") != MIN_REQUIRED_SKILLS
+    )
     due_today = profile is None or profile.last_refreshed_at is None or georgia_date(profile.last_refreshed_at) < georgia_date()
     if profile_changed or due_today:
         refresh_matches(snapshot, scope, limit, rescore_existing=profile_changed and profile is not None)
@@ -183,7 +194,7 @@ def matches_for_request(snapshot: UserSnapshot, scope: str, limit: int, request=
         profile.snapshot = snapshot_payload(snapshot)
         profile.profile_version = snapshot.profile_version
         profile.save(update_fields=["match_limit", "snapshot", "profile_version", "updated_at"])
-    return stored_payloads(snapshot.user_id, scope, request)
+    return stored_payloads(snapshot, scope, request)
 
 
 def refresh_all_stored_profiles() -> int:

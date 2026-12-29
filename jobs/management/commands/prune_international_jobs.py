@@ -4,10 +4,7 @@ from jobs.management.commands.fetch_jobs import hide_disallowed_international_jo
 
 
 class Command(BaseCommand):
-    help = (
-        "Hide stored international jobs whose location is tied to a country other than Georgia "
-        "(e.g. 'USA - Remote, TX') or whose role is outside the supported families. No fetching."
-    )
+    help = "Hide international imports without verified worldwide eligibility and a direct form."
 
     def handle(self, *args, **options):
         hidden = hide_disallowed_international_jobs()
