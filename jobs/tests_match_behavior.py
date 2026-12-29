@@ -149,3 +149,20 @@ class BehaviorTests(TestCase):
         with self.assertNumQueries(0):
             for job in jobs:
                 preferences.affinity(job)
+
+
+class MatchingReadinessTests(TestCase):
+    def test_matching_readiness_checks_migrations_and_columns(self):
+        from django.db import DatabaseError
+        from django.db.migrations.recorder import MigrationRecorder
+
+        self.assertEqual(self.client.get("/health/matching/").content, b"ok")
+        with patch.object(MigrationRecorder.Migration.objects, "filter",
+                          return_value=MigrationRecorder.Migration.objects.none()):
+            self.assertEqual(self.client.get("/health/matching/").status_code, 503)
+        with patch.object(JobDetailView.objects, "filter", side_effect=DatabaseError("DB details")):
+            response = self.client.get("/health/matching/")
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.content, b"unavailable")
+            self.assertIn("no-store", response["Cache-Control"])
+            self.assertEqual(self.client.get("/health/").status_code, 200)
