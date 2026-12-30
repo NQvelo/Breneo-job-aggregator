@@ -19,6 +19,12 @@ class TechRoleTests(SimpleTestCase):
             "მონაცემთა ანალიტიკოსი", "Network Engineer", "QA Automation Engineer",
             "HIS/ERP კლინიკის ელექტრონული პროგრამის ადმინისტრატორი", "Cloud Platform Engineer",
             "IT Project Manager", "Software Engineer", "Product Manager - Postgres",
+            "Application Support", "L2 Trading სისტემის ადმინისტრატორი", "სისტემის ანალიტიკოსი",
+            "IT პროექტებისა და განვითარების მენეჯერი", "IT ინფრასტრუქტურის მართვის განყოფილების სტაჟიორი",
+            "პროგრამული უზრუნველყოფის ხარისხის მართვის სპეციალისტი", "მობილური აპლიკაციის დიზაინერი",
+            "გაყიდვების მონაცემთა ანალიტიკოსი", "ბუღალტრული პროგრამის დეველოპერი", "IT ტექნიკოსი",
+            "Backend Engineer – Marketing Platform", "Software Developer – Driver Apps",
+            "1C პროგრამისტი", "Power BI Developer", "Systems Analyst", "SOC Engineer",
         ):
             with self.subTest(title=title):
                 self.assertTrue(may_be_tech_role(title))
@@ -30,11 +36,19 @@ class TechRoleTests(SimpleTestCase):
             "ფილიალის მენეჯერი", "Software Company Accountant", "Customer Support Agent", "მრჩეველი",
             "Business Developer", "HVAC Engineer", "MEP ინჟინერი", "მექანიკური სისტემების ინჟინერი", "Registered Nurse", "ფიზიკური უსაფრთხოების სპეციალისტი",
             "გათბობისა და ვენტილაციის სისტემების სპეციალისტი", "Digital Marketing Manager", "",
+            "Marketing Specialist", "გაყიდვების მენეჯერი", "IT Sales Engineer", "სესხების ექსპერტი",
+            "მოლარე UI/UX", "სამედიცინო აპარატურის ინჟინერი (სტაჟირება)",
         ):
             with self.subTest(title=title):
                 self.assertFalse(is_tech_role(title, "A software development company using Python, AWS and Git."))
 
     def test_ambiguous_roles_need_technical_work(self):
+        self.assertTrue(is_tech_role("Pre-Sales ინჟინერი", "ქსელის კონფიგურაცია, Cisco და VPN"))
+        self.assertFalse(is_tech_role("HR მენეჯერი, ვებ-ადმინისტრატორი", "სოციალური გვერდის მართვა"))
+        self.assertTrue(is_tech_role("ვებ-ადმინისტრატორი", "Nginx, DNS"))
+        self.assertTrue(may_be_tech_role("პირველი დონის ტექნიკური მხარდამჭერი"))
+        self.assertTrue(is_tech_role("პირველი დონის ტექნიკური მხარდამჭერი", "Active Directory, VPN"))
+        self.assertFalse(is_tech_role("პირველი დონის ტექნიკური მხარდამჭერი", "ტელეფონით კონსულტაცია"))
         self.assertFalse(is_tech_role("პროექტების მენეჯერი", "მომხმარებლისთვის ციფრული პროდუქტების გაცნობა"))
         self.assertFalse(is_tech_role("აპლიკაციის ტესტერი", "დაეხმარე ბიზნესს ანგარიშის გახსნაში"))
         self.assertTrue(is_tech_role("აპლიკაციის ტესტერი", "ტესტირების სცენარების დაწერა და ხარვეზების პოვნა"))

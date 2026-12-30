@@ -62,6 +62,14 @@ If a run is still active when the next one is due, Railway skips the new run.
    - **Georgian boards** (jobs.ge, hr.ge, myjobs.ge, jobs.ss.ge) use selected categories including
      IT, design and banking (see `jobs/fetchers.py`). Onsite jobs in Georgia
      are kept. An ad cross-posted on several boards is kept once, preferring jobs.ge.
+   - jobs.ss.ge reads the public vacancy list without a homepage session. If the provider
+     restricts access from your hosting network, request provider approval for the scheduled
+     worker or configure a provider-issued search API bearer token as `JOBS_SS_GE_API_TOKEN`
+     on the fetching service. Store only the token value in Railway secrets. With this setting
+     the worker contacts only the search API. A denied or incomplete fetch stops that source
+     and preserves its stored rows during cleanup. Deadlines still apply.
+   - jobs.ge follows an English-only posting when the Georgian page links to the same job ID
+     on jobs.ge. Both pages count toward the detail request limit.
    - **International imports** require an explicit worldwide remote location or hiring statement,
      an eligible role, no conflicting restrictions and a public application form. Generic remote jobs
      and international postings restricted to Georgia are excluded. The region override was removed.

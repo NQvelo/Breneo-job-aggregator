@@ -1,4 +1,7 @@
+import json
+import os
 from io import StringIO
+import httpx
 from unittest.mock import MagicMock, patch
 
 from django.core.management import call_command
@@ -200,6 +203,29 @@ def _jobs_ge_page(ids):
 
 
 class JobsGeCategoryTests(SimpleTestCase):
+    def test_english_details_only_for_same_listing_and_within_budget(self):
+        listing = {"external_job_id": "10", "title": "Application Support",
+                   "detail_url": "https://jobs.ge/ge/?view=jobs&id=10"}
+        english = b'<table class="dtable"><tr><td>Requirements: SQL, Linux</td></tr></table>'
+        for href, budget, expected in [
+            ("/en/?view=jobs&id=10", 2, True),
+            ("/en/?view=jobs&id=10", 1, False),
+            ("/en/?view=jobs&id=11", 2, False),
+            ("https://example.org/en/?view=jobs&id=10", 2, False),
+        ]:
+            stub = f'<html><meta charset="utf-8"><a href="{href}">{fetchers.JOBS_GE_ENGLISH_STUB_MARKER}</a></html>'
+            with self.subTest(href=href, budget=budget), \
+                    patch.object(fetchers, "_jobs_ge_collect_listings", return_value=[listing]), \
+                    patch.object(fetchers, "robots_allowed", return_value=True), \
+                    patch.object(fetchers, "_jobs_ge_get", side_effect=[
+                        MagicMock(content=stub.encode()), MagicMock(content=english)]) as get:
+                jobs = fetchers.fetch_jobs_ge_listings(max_detail_fetches=budget)
+                self.assertEqual(bool(jobs), expected)
+                self.assertEqual(get.call_count, 1 + int(expected))
+                if expected:
+                    self.assertIn("SQL", jobs[0]["description"])
+                    self.assertEqual(jobs[0]["raw"]["source_url"], "https://jobs.ge/en/?view=jobs&id=10")
+
     def _fake_get(self, pages, detail_calls):
         def get(url):
             resp = MagicMock()
@@ -271,17 +297,51 @@ class GeorgianBoardCategoryParamTests(SimpleTestCase):
         self.assertEqual(sorted(int(c) for c in categories), sorted(fetchers.MYJOBS_GE_CATEGORY_IDS))
         self.assertEqual([j["title"] for j in jobs], ["UI Designer"])
 
+    @patch.dict(os.environ, JOBS_SS_GE_API_TOKEN="test-key")
     def test_jobs_ss_ge_enforces_tech_titles_within_selected_spheres(self):
         client = MagicMock()
         client.__enter__.return_value = client
-        client.cookies.get.return_value = "token"
         search = MagicMock()
         search.json.return_value = {"result": {"items": [
             {"id": 5, "title": {"ka": "ბუღალტერი"}},
             {"id": 6, "title": {"ka": "IT სპეციალისტი"}},
-        ], "totalCount": 1}}
+        ], "totalCount": 2}}
         client.post.return_value = search
         with patch.object(fetchers.httpx, "Client", return_value=client):
             jobs = fetchers.fetch_jobs_ss_ge()
         self.assertEqual(client.post.call_args.kwargs["json"]["sphereId"], list(fetchers.JOBS_SS_GE_SPHERE_IDS))
+        self.assertEqual(client.post.call_args.kwargs["headers"]["Authorization"], "Bearer test-key")
+        client.get.assert_not_called()
         self.assertEqual([j["title"] for j in jobs], ["IT სპეციალისტი"])
+
+
+@patch.dict(os.environ, JOBS_SS_GE_API_TOKEN="")
+class SSPublicCatalogTests(SimpleTestCase):
+    def _page(self, items, total=3):
+        payload = {"props": {"pageProps": {"searchInitData": {"result": {"items": items, "totalCount": total}}}}}
+        return MagicMock(content=f'<script id="__NEXT_DATA__">{json.dumps(payload)}</script>'.encode())
+
+    @patch.object(fetchers.time, "sleep")
+    def test_public_catalog_uses_html_and_dynamic_paging(self, sleep):
+        with patch.object(fetchers.httpx, "Client") as factory:
+            client = factory.return_value.__enter__.return_value
+            client.get.side_effect = [
+                self._page([{"id": 1, "title": {"ka": "მოლარე"}}, {"id": 2, "title": {"en": "UI Designer"}}]),
+                self._page([{"id": 3, "title": "Engineer", "description": {"text": "<p>Python, Docker</p>"}}]),
+            ]
+            jobs = fetchers.fetch_jobs_ss_ge()
+            self.assertEqual([j["external_job_id"] for j in jobs], ["2", "3"])
+            self.assertEqual(client.get.call_args.kwargs["params"]["page"], 2)
+            client.post.assert_not_called()
+
+    @patch.object(fetchers.time, "sleep")
+    def test_blocked_partial_or_malformed_results_fail_closed(self, sleep):
+        denied = httpx.Response(403, request=httpx.Request("GET", "https://jobs.ss.ge/ka/l/vacancies"))
+        for response in [denied, MagicMock(content=b"challenge"), self._page([])]:
+            with patch.object(fetchers.httpx, "Client") as factory:
+                client = factory.return_value.__enter__.return_value
+                client.get.side_effect = [self._page([{"id": 3, "title": "IT Support"}]), response]
+                with self.assertRaises(fetchers.SSFeedUnavailable):
+                    fetchers.fetch_jobs_ss_ge()
+                self.assertEqual(client.get.call_count, 2)
+                client.post.assert_not_called()

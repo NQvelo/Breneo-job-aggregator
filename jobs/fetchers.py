@@ -3,6 +3,7 @@ from bs4 import BeautifulSoup
 from .utils import parse_date, robots_allowed
 from .tech_roles import is_tech_role, may_be_tech_role
 import logging
+import os
 from urllib.parse import urljoin, urlparse
 import feedparser
 from django.utils import timezone
@@ -1021,7 +1022,7 @@ def fetch_jobs_ge_listings(
     For each new listing, opens the detail page and extracts:
     - apply_url: real registration / application link when present
     - apply_email: HR email when the posting asks to email a CV
-    Skips English-only stubs and thin ads that only link out for details
+    Uses the same posting's English page for stubs. Skips thin ads that only link out for details
     (no responsibilities/qualifications content on the page).
 
     Listings in known_ids (already stored with details) and listings past max_detail_fetches
@@ -1074,13 +1075,27 @@ def fetch_jobs_ge_listings(
             page_text = detail_soup.get_text("\n", strip=True)
 
             if _jobs_ge_is_english_stub(page_text):
-                skipped_english += 1
-                logger.info(
-                    "jobs.ge: skipping English-stub posting %s (%s)",
-                    item["external_job_id"],
-                    item["title"],
-                )
-                continue
+                # Only follow an explicit link to this ID on the same board.
+                english_url = f"{BASE_URL}/en/?view=jobs&id={item['external_job_id']}"
+                if ((max_detail_fetches is not None and detail_fetches >= max_detail_fetches)
+                        or not any(urljoin(detail_url, a["href"]) == english_url
+                                   for a in detail_soup.select("a[href]"))
+                        or not robots_allowed(english_url)):
+                    skipped_english += 1
+                    continue
+                detail_fetches += 1
+                try:
+                    english = _jobs_ge_get(english_url)
+                except JobsGeBlocked as exc:
+                    blocked = True
+                    logger.warning("jobs.ge: blocked on English posting (%s)", exc)
+                    continue
+                except httpx.HTTPError as exc:
+                    logger.warning("jobs.ge: English posting unavailable (%s)", exc)
+                    continue
+                detail_url = english_url
+                detail_soup = BeautifulSoup(english.content, "html.parser")
+                page_text = detail_soup.get_text("\n", strip=True)
 
             apply_url, apply_email = _jobs_ge_extract_apply_contacts(detail_soup, page_text)
 
@@ -1546,8 +1561,65 @@ def fetch_myjobs_ge(
 
 
 JOBS_SS_GE_IT_SPHERE = 68
-# IT, banking and management.
-JOBS_SS_GE_SPHERE_IDS = (JOBS_SS_GE_IT_SPHERE, 65, 77)
+# IT, banking, management, engineering, internships and media.
+JOBS_SS_GE_SPHERE_IDS = (JOBS_SS_GE_IT_SPHERE, 65, 77, 67, 43, 74)
+
+
+class SSFeedUnavailable(Exception):
+    """An incomplete feed must never be treated as a successful snapshot."""
+
+
+def _ss_text(value):
+    if isinstance(value, str):
+        return value.strip()
+    return next((value[k].strip() for k in ("ka", "text", "en")
+                 if isinstance(value, dict) and isinstance(value.get(k), str) and value[k].strip()), "")
+
+
+def _ss_pages(client, sphere_ids, token, max_pages):
+    # The public catalog renders search results in the HTML, including descriptions.
+    # Only use the API when explicitly provisioned with provider credentials.
+    received = set()
+    for page in range(1, max_pages + 1):
+        try:
+            if token:
+                response = client.post(
+                    "https://jobs-gateway.ss.ge/Jobs/search",
+                    headers={"Authorization": f"Bearer {token}", "os": "web"},
+                    json={"currencyId": 1, "sphereId": sphere_ids, "withoutCv": None,
+                          "onlyWithSalary": False, "paging": {"limit": 50, "offset": page}, "jobsDealType": 1},
+                )
+                response.raise_for_status()
+                data = response.json()
+            else:
+                response = client.get("https://jobs.ss.ge/ka/l/vacancies",
+                                      params={"spheres": sphere_ids, "page": page})
+                response.raise_for_status()
+                script = BeautifulSoup(response.content, "html.parser").select_one("script#__NEXT_DATA__")
+                if not script:
+                    raise SSFeedUnavailable("jobs.ss.ge public catalog data missing")
+                data = json.loads(script.string)["props"]["pageProps"]["searchInitData"]
+            result = data["result"]
+            items = result["items"]
+            total = int(result["totalCount"])
+            if not isinstance(items, list) or total < 0 or not all(
+                    isinstance(item, dict) and str(item.get("id")).isdigit() for item in items):
+                raise SSFeedUnavailable("jobs.ss.ge invalid search result")
+            ids = {str(item["id"]) for item in items}
+            if not ids - received and len(received) < total:
+                raise SSFeedUnavailable("jobs.ss.ge incomplete search result")
+            received.update(ids)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            hint = " Check provider access or JOBS_SS_GE_API_TOKEN." if status in (401, 403) else ""
+            raise SSFeedUnavailable(f"jobs.ss.ge HTTP {status} on page {page}.{hint}") from None
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise SSFeedUnavailable(f"jobs.ss.ge invalid response on page {page} ({type(exc).__name__})") from None
+        yield items
+        if len(received) >= total:
+            return
+        time.sleep(1)
+    raise SSFeedUnavailable("jobs.ss.ge pagination limit reached")
 
 
 def fetch_jobs_ss_ge(
@@ -1556,83 +1628,50 @@ def fetch_jobs_ss_ge(
     logo=None,
     max_pages=60,
 ) -> list:
-    """
-    jobs.ss.ge gateway API. Search needs the anonymous bearer token the site sets in the
-    `ss-jobs-access-token` cookie on any page load.
-    """
     logo = logo or get_logo_url(company_name)
     if isinstance(sphere_ids, int):
         sphere_ids = [sphere_ids]
-    sphere_ids = [int(s) for s in sphere_ids]
-    page_size = 50
-    jobs: list = []
-    seen: set = set()
-    try:
-        with httpx.Client(headers=JOBS_GE_HEADERS, follow_redirects=True, timeout=25) as client:
-            client.get("https://jobs.ss.ge/ka")
-            token = client.cookies.get("ss-jobs-access-token")
-            if not token:
-                logger.warning("jobs.ss.ge: no access token cookie; skipping")
-                return jobs
-            headers = {
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "accept-language": "ka",
-                "os": "web",
-                "authorization": f"Bearer {token}",
-            }
-            for page in range(1, max_pages + 1):
-                r = client.post(
-                    "https://jobs-gateway.ss.ge/Jobs/search",
-                    json={
-                        "currencyId": 1,
-                        "sphereId": sphere_ids,
-                        "withoutCv": None,
-                        "onlyWithSalary": False,
-                        "paging": {"limit": page_size, "offset": page},
-                        "jobsDealType": 1,
+    token = os.getenv("JOBS_SS_GE_API_TOKEN", "").strip()
+    headers = {"User-Agent": "BreneoJobAggregator/1.0 (+https://breneo.ge)", "accept-language": "ka"}
+    jobs = []
+    seen = set()
+    with httpx.Client(headers=headers, follow_redirects=False, timeout=25) as client:
+        for items in _ss_pages(client, [int(s) for s in sphere_ids], token, max_pages):
+            for v in items:
+                title = _ss_text(v.get("title"))
+                vid = str(v["id"])
+                description = clean_html_to_text(_ss_text(v.get("description")))
+                if vid in seen:
+                    continue
+                seen.add(vid)
+                if not is_tech_role(title, description):
+                    continue
+                page_url = f"https://jobs.ss.ge/ka/details/{v.get('seoTitle') or 'vacancy'}-{vid}"
+                city = ((v.get("address") or {}).get("city") or {}).get("ka")
+                employer = (v.get("publisherName") or "").strip()
+                jobs.append({
+                    "title": title,
+                    "company": employer or company_name,
+                    "location": city,
+                    "location_country": "Georgia",
+                    "description": description,
+                    "apply_url": page_url,
+                    "posted_at": parse_date(v.get("startDate")),
+                    "deadline": _parse_deadline(v.get("endDate")),
+                    "platform": "jobs.ss.ge",
+                    "external_job_id": str(vid),
+                    "raw": {
+                        "source": "jobs.ss.ge",
+                        "source_url": page_url,
+                        "deadline": v.get("endDate"),
+                        "salary_from": v.get("salaryFrom"),
+                        "salary_to": v.get("salaryTo"),
+                        "salary_currency": v.get("salaryCurrency") or v.get("salary_currency") or v.get("currency"),
+                        "salary_period": v.get("salaryPeriod") or v.get("salary_period"),
                     },
-                    headers=headers,
-                )
-                r.raise_for_status()
-                result = r.json().get("result") or {}
-                items = result.get("items") or []
-                for v in items:
-                    title = ((v.get("title") or {}).get("ka") or (v.get("title") or {}).get("text") or "").strip()
-                    vid = v.get("id")
-                    description = clean_html_to_text((v.get("description") or {}).get("ka") or "")
-                    if vid in seen or not is_tech_role(title, description):
-                        continue
-                    seen.add(vid)
-                    page_url = f"https://jobs.ss.ge/ka/details/{v.get('seoTitle') or 'vacancy'}-{vid}"
-                    city = ((v.get("address") or {}).get("city") or {}).get("ka")
-                    employer = (v.get("publisherName") or "").strip()
-                    jobs.append({
-                        "title": title,
-                        "company": employer or company_name,
-                        "location": city,
-                        "location_country": "Georgia",
-                        "description": description,
-                        "apply_url": page_url,
-                        "posted_at": parse_date(v.get("startDate")),
-                        "deadline": _parse_deadline(v.get("endDate")),
-                        "platform": "jobs.ss.ge",
-                        "external_job_id": str(vid),
-                        "raw": {
-                            "source": "jobs.ss.ge",
-                            "source_url": page_url,
-                            "deadline": v.get("endDate"),
-                            "salary_from": v.get("salaryFrom"),
-                            "salary_to": v.get("salaryTo"),
-                            "salary_currency": v.get("salaryCurrency") or v.get("salary_currency") or v.get("currency"),
-                            "salary_period": v.get("salaryPeriod") or v.get("salary_period"),
-                        },
-                        "logo": v.get("logo") or (get_logo_url(employer) if employer else logo),
-                    })
-                if len(items) < page_size or page * page_size >= int(result.get("totalCount") or 0):
-                    break
-    except Exception:
-        logger.exception("jobs.ss.ge fetch failed (spheres %s)", sphere_ids)
+                    "logo": v.get("logo") or (get_logo_url(employer) if employer else logo),
+                })
+    logger.info("jobs.ss.ge: %s listings checked, %s technical roles", len(seen), len(jobs))
     return jobs
 
 

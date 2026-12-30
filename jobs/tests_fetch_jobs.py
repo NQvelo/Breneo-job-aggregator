@@ -7,7 +7,7 @@ from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from .fetchers import _jobs_ge_parse_published
+from .fetchers import SSFeedUnavailable, _jobs_ge_parse_published
 from .management.commands import fetch_jobs as fetch_jobs_cmd
 from .models import Company, Job, JobApplication
 
@@ -105,6 +105,22 @@ class FetchJobsLifecycleTests(TestCase):
         hidden.refresh_from_db()
         self.assertTrue(hidden.is_active)
         self.assertGreater(hidden.last_seen_at, timezone.now() - timedelta(minutes=5))
+
+    def test_blocked_ss_source_survives_stale_cleanup_while_others_import(self):
+        job = self._fetched_job("blocked", last_seen_days_ago=30)
+        Job.objects.filter(pk=job.pk).update(platform="jobs.ss.ge")
+        source = dict(JOBS_GE_SOURCE, platform="jobs.ss.ge", name="jobs.ss.ge")
+        with patch.object(fetch_jobs_cmd, "COMPANIES", [source, JOBS_GE_SOURCE]), \
+                patch.dict(fetch_jobs_cmd.PLATFORM_TO_FETCHER, {"jobs.ge": lambda *a, **kw: [_feed_item("ok")]}), \
+                patch.dict(fetch_jobs_cmd.PLATFORM_TO_FETCHER, {"jobs.ss.ge": self._unavailable}):
+            call_command("fetch_jobs", "--no-ai-limit", stdout=StringIO())
+        job.refresh_from_db()
+        self.assertTrue(job.is_active)
+        self.assertTrue(Job.objects.filter(external_job_id="ok").exists())
+
+    @staticmethod
+    def _unavailable(**kwargs):
+        raise SSFeedUnavailable("HTTP 403")
 
     def test_empty_source_leaves_existing_jobs_active(self):
         existing = self._fetched_job("500", last_seen_days_ago=1)

@@ -240,6 +240,7 @@ class Command(BaseCommand):
         seen_total = 0
         held_back_total = 0
         errors = []
+        failed_sources = set()
         stop_fetching = False
         local_owner: dict = {}
         companies = sorted([*COMPANIES, *approved], key=lambda c: c.get("platform") in LOCAL_GE_PLATFORMS)
@@ -320,7 +321,13 @@ class Command(BaseCommand):
                     jobs_data = fetcher(company_name=company_name, logo=company_logo)
                 else:
                     jobs_data = fetcher(comp.get("url") or comp.get("handle"), company_name)
+            except fetchers.SSFeedUnavailable as exc:
+                failed_sources.add(platform)
+                errors.append(str(exc))
+                self.stdout.write(self.style.WARNING(f"  {exc} Keeping stored listings."))
+                continue
             except Exception as e:
+                failed_sources.add(platform)
                 error_msg = f"Error fetching jobs for {company_name}: {str(e)}"
                 logger.exception(error_msg)
                 self.stdout.write(self.style.ERROR(f"  ✗ {error_msg}"))
@@ -688,6 +695,7 @@ class Command(BaseCommand):
             stale_cutoff = run_started_at - timedelta(days=STALE_JOB_GRACE_DAYS)
             stale_qs = (
                 Job.objects.filter(platform__in=LOCAL_GE_PLATFORMS, is_tech_role=True)
+                .exclude(platform__in=failed_sources)
                 .filter(
                     Q(last_seen_at__lt=stale_cutoff)
                     | Q(last_seen_at__isnull=True, fetched_at__lt=stale_cutoff)
