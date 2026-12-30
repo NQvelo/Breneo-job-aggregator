@@ -277,7 +277,7 @@ def determine_industry_tags(
 ) -> Tuple[str, str]:
     """
     Deterministic industry from (company + title). Returns (industryTagsString, industrySource).
-    industrySource is one of: "source" | "company_map" | "title_fallback" | "unknown".
+    Preserve the specific evidence source for backfills and history filtering.
     """
     # Layer A
     layer_a = _layer_a_source(source_industry) if isinstance(source_industry, str) and canonical(source_industry) else []

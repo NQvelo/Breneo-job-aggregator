@@ -4,7 +4,8 @@ from .industry_rules import shareable
 from .industry_taxonomy import determine_industry_tags
 
 TRUSTED = {"source", "manual", "company_map", "company_name", "description"}
-DERIVED = {"company_history", "title_fallback", "description_hint", *TRUSTED} - {"manual"}
+DERIVED = {"company_history", "title_fallback", "description_hint", "business_name",
+           "business_text", "specialist_title", *TRUSTED} - {"manual"}
 
 
 def direct(job):
@@ -19,7 +20,7 @@ def direct(job):
     details = company.additional_details if company and isinstance(company.additional_details, dict) else {}
     # Category can be a profession or an arbitrary numeric ID. Only use known sectors.
     source = next((v for v in (raw.get("industry"), raw.get("sector"), details.get("industry"),
-                               details.get("sector"), raw.get("category"))
+                               details.get("sector"))
                    if isinstance(v, str) and all(canonical(tag) in ALIASES.values() for tag in v.split(","))), None)
     tags, method = determine_industry_tags(company.name if company else "", job.title or "",
                                            source, job.description or "")
