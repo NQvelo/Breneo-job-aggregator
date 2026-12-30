@@ -155,6 +155,7 @@ def _job(company, **kwargs):
         "platform": "greenhouse",
     }
     defaults.update(kwargs)
+    defaults["title"] += " - Backend Engineer"
     return Job.objects.create(**defaults)
 
 
@@ -303,7 +304,7 @@ class GeorgiaSearchFilterTests(TestCase):
     def _titles(self, url_name, params):
         response = self.client.get(reverse(url_name), params)
         self.assertEqual(response.status_code, 200, response.content)
-        return {row["title"] for row in response.data["results"]}
+        return {row["title"].removesuffix(" - Backend Engineer") for row in response.data["results"]}
 
     def test_country_selection_excludes_us_state_and_other_countries(self):
         for params in (

@@ -57,7 +57,7 @@ class Command(BaseCommand):
         reset_provider_state()
 
         qs = (
-            Job.objects.filter(is_active=True)
+            Job.objects.filter(is_active=True, is_tech_role=True)
             .exclude(platform="employer")
             .exclude(description__isnull=True)
             .exclude(description="")

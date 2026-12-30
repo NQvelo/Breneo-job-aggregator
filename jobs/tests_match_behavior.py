@@ -131,7 +131,7 @@ class BehaviorTests(TestCase):
             JobApplication.objects.create(external_user_id=self.who.user_id, job=self.job(str(i)),
                                           applied_at=timezone.now())
         self.assertTrue(0 < self.one()["behavior_bonus"] <= 10)
-        conflict = self.job("conflict", title="Accountant")
+        conflict = self.job("conflict", title="Product Designer")
         self.assertEqual(self.one(conflict)["behavior_bonus"], 0)
         weak = dict(profession="", seniority="unknown", industryYears={})
         self.assertEqual(self.one(**weak)["match_percent"], 20)
@@ -178,9 +178,12 @@ class RecommendationTests(TestCase):
                             skills=["Figma"], profession="Product Designer", seniority="mid")
 
     def job(self, title, skills=()):
-        return Job.objects.create(title=title, company=self.company, external_job_id=title,
+        # These fixtures exercise profession ranking independently of catalog admission.
+        job = Job.objects.create(title=title, company=self.company, external_job_id=title,
                                   platform="employer", location_country="Germany", location="Berlin",
                                   skills_required=list(skills), seniority="mid")
+        Job.objects.filter(pk=job.pk).update(is_tech_role=True)
+        return job
 
     def request(self, path="", **body):
         return self.client.post(PATH + path, self.profile | body, format="json", HTTP_X_INTERNAL_KEY=KEY)

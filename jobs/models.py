@@ -40,7 +40,7 @@ def scorable_skills_q():
 
 
 def visible_jobs_q(now=None):
-    return Q(is_active=True) & deadline_open_q(now) & ai_ready_q()
+    return Q(is_active=True, is_tech_role=True) & deadline_open_q(now) & ai_ready_q()
 
 
 # Matching field enums for job-user matching system
@@ -540,6 +540,8 @@ class Job(models.Model):
     is_low_quality = models.BooleanField(default=False)
     is_duplicate = models.BooleanField(default=False)
 
+    # Separate publication eligibility from employer state and application history.
+    is_tech_role = models.BooleanField(default=False, db_default=False, editable=False)
     industry_source = models.CharField(max_length=32, null=True, blank=True, editable=False)
 
     # Canonical industry tags for matching/filtering (comma-separated string)
@@ -899,8 +901,10 @@ class Job(models.Model):
             )
             derived.extend(("salary_min", "salary_max", "salary_currency", "salary_period"))
         if changes is None or {"title", "description"}.intersection(changes):
+            from .tech_roles import is_tech_role
+            self.is_tech_role = is_tech_role(self.title, self.description)
             self.role_family = search_role_family(self.title, self.description)
-            derived.append("role_family")
+            derived.extend(("role_family", "is_tech_role"))
 
         # Keep specific names that would otherwise disappear into profile scoring
         # groups (e.g. PostgreSQL -> SQL). The scoring field stays compatible.

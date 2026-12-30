@@ -12,7 +12,7 @@ from .models import Company, Job
 class IndustryTests(TestCase):
     def job(self, key, company="Acme", **kwargs):
         org, _ = Company.objects.get_or_create(name=company)
-        return Job.objects.create(company=org, title="Coordinator", platform="employer",
+        return Job.objects.create(company=org, title="Backend Developer", platform="employer",
                                   external_job_id=key, **kwargs)
 
     def test_employer_aliases_and_bilingual_source(self):

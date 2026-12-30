@@ -15,7 +15,7 @@ class JobDeadlineVisibilityTests(TestCase):
 
     def _job(self, ext_id, deadline, is_active=True):
         return Job.objects.create(
-            title=f"Job {ext_id}",
+            title=f"Software Engineer {ext_id}",
             company=self.company,
             platform="hr.ge",
             external_job_id=ext_id,

@@ -211,6 +211,7 @@ class InternalMatchApiTests(TestCase):
         posted = kwargs.pop("posted_at", self.now)
         defaults = {
             "title": "Engineer",
+            "description": "Build a SaaS platform.",
             "company": self.company,
             "platform": "employer",
             "external_job_id": external_job_id,
@@ -296,6 +297,9 @@ class InternalMatchApiTests(TestCase):
             workplace_type="Remote",
             raw={"employment_type": "Full-time"},
         )
+        # Pin the scoring inputs after parsing the description.
+        Job.objects.filter(pk=job.pk).update(seniority="mid", min_years_experience=4,
+                                              languages_required=["English C1"])
         body = _snapshot(skills=["Python", "JavaScript", "React"]) | {"scope": "worldwide", "limit": 10}
         listed = self._post("/internal/job-matches", body)
         single = self._post("/internal/job-matches/one", body | {"jobId": job.id})
@@ -540,7 +544,7 @@ class InternalMatchApiTests(TestCase):
         best = self._job("best", title="Backend Developer", posted_at=self.now - timedelta(days=10))
         Job.objects.bulk_create([
             Job(company=self.company, title="Backend Developer", platform="employer",
-                external_job_id=f"recent-{i}", location="Berlin", location_country="Germany",
+                is_tech_role=True, external_job_id=f"recent-{i}", location="Berlin", location_country="Germany",
                 posted_at=self.now, seniority="mid", skills_required=["python", "git", "go", "c++", "rust"])
             for i in range(301)
         ])
@@ -559,11 +563,11 @@ class InternalMatchApiTests(TestCase):
         from jobs.user_match_store import refresh_all_stored_profiles
 
         backend = self._job("dev", title="Backend Developer", skills_required=[])
-        accountant = self._job("accountant", title="ბუღალტერი", skills_required=[])
+        analyst = self._job("analyst", title="მონაცემთა ანალიტიკოსი", skills_required=[])
         body = _snapshot(profession="Backend Engineer", skills=[], seniority="mid",
                          scope="worldwide", limit=1)
         with patch("jobs.management.commands.enrich_jobs_ai.summarize_job_with_ai") as provider:
-            for title, expected in [("Backend Engineer", backend), ("Accountant", accountant)]:
+            for title, expected in [("Backend Engineer", backend), ("Data Analyst", analyst)]:
                 body["profession"] = title
                 listing = self._post("/internal/job-matches", body).data
                 search = self._post("/internal/job-matches/search", body).data
@@ -574,7 +578,7 @@ class InternalMatchApiTests(TestCase):
                 self.assertIsNone(single["skills_percent"])
             self.assertEqual(refresh_all_stored_profiles(), 1)
             saved = UserJobMatch.objects.get(user_id="user-1")
-            self.assertEqual(saved.job_id, accountant.id)
+            self.assertEqual(saved.job_id, analyst.id)
             self.assertEqual(saved.profession_percent, 100)
             provider.assert_not_called()
 

@@ -49,7 +49,7 @@ class FetchJobsLifecycleTests(TestCase):
 
     def _fetched_job(self, external_id: str, last_seen_days_ago: int = 0, is_active: bool = True) -> Job:
         return Job.objects.create(
-            title="Old Listing",
+            title="Backend Engineer",
             company=self.feed_company,
             platform="jobs.ge",
             external_job_id=external_id,
@@ -62,6 +62,16 @@ class FetchJobsLifecycleTests(TestCase):
         job = Job.objects.get(platform="jobs.ge", external_job_id="100")
         self.assertTrue(job.is_active)
         self.assertIsNotNone(job.last_seen_at)
+
+    def test_non_tech_rows_are_not_imported_or_reactivated(self):
+        old = Job.objects.create(title="მოლარე-ოპერატორი", company=self.feed_company, platform="jobs.ge",
+                                 is_active=False, external_job_id="closed")
+        self._run([_feed_item("ok", "UI/UX Designer"), _feed_item("skip", "მოლარე-ოპერატორი"),
+                   {**_feed_item("closed", old.title), "seen_only": True}])
+        old.refresh_from_db()
+        self.assertFalse(old.is_active)
+        self.assertFalse(Job.objects.filter(external_job_id="skip").exists())
+        self.assertTrue(Job.objects.filter(external_job_id="ok", is_tech_role=True).exists())
 
     def test_paused_employer_job_and_applications_survive(self):
         employer_job = Job.objects.create(
@@ -119,11 +129,22 @@ class FetchJobsAICapacityTests(TestCase):
         return out.getvalue()
 
     def _items(self, platform, ids):
-        return [{**_feed_item(i), "platform": platform, "title": f"Developer {i}"} for i in ids]
+        return [{**_feed_item(i), "platform": platform, "title": f"Python Developer {i}"} for i in ids]
+
+    def test_add_only_keeps_unseen_jobs_and_saves_only_new_tech_jobs(self):
+        company = Company.objects.create(name="Feed Co", platform="jobs.ge")
+        for key in ("old", "absent"):
+            Job.objects.create(title="UI Designer", company=company, platform="jobs.ge", external_job_id=key,
+                               description="original", last_seen_at=timezone.now() - timedelta(days=20))
+        feed = [_feed_item("old"), _feed_item("cash", "მოლარე-ოპერატორი"), _feed_item("new")]
+        self._run({"jobs.ge": feed}, "1", "--add-only", "--no-ai-limit")
+        self.assertEqual(dict(Job.objects.values_list("external_job_id", "title")),
+                         {"old": "UI Designer", "absent": "UI Designer", "new": "Python Developer"})
+        self.assertFalse(Job.objects.filter(is_active=False).exists())
 
     def test_new_jobs_capped_and_stored_jobs_still_refreshed(self):
         company = Company.objects.create(name="Feed Co", platform="jobs.ge")
-        Job.objects.create(title="Developer 1", company=company, platform="jobs.ge", external_job_id="1",
+        Job.objects.create(title="Python Developer 1", company=company, platform="jobs.ge", external_job_id="1",
                            description="x", last_seen_at=timezone.now() - timedelta(days=1))
         # One stored job already waits for a summary, so 3/day leaves room for 2 new ones.
         out = self._run({"jobs.ge": self._items("jobs.ge", ["1", "2", "3", "4", "5"])})

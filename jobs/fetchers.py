@@ -1,6 +1,7 @@
 import httpx
 from bs4 import BeautifulSoup
 from .utils import parse_date, robots_allowed
+from .tech_roles import is_tech_role, may_be_tech_role
 import logging
 from urllib.parse import urljoin, urlparse
 import feedparser
@@ -501,11 +502,8 @@ JOBS_GE_HEADERS = {
     "Accept-Language": "ka,en;q=0.8",
 }
 JOBS_GE_IT_LIST_URL = "https://jobs.ge/?cid=6"  # IT / Programming
-# jobs.ge categories matching the role families in jobs/role_categories.py:
-# 1 administration/management, 2 sales, 3 finance, 4 PR/marketing, 6 IT, 8 medicine,
-# 11 construction, 12 education, 13 media, 18 general technical staff.
-# Left out: 5 logistics/drivers, 7 legal, 9 other, 10 food, 14 beauty, 16 cleaning, 17 security.
-JOBS_GE_CATEGORY_IDS = (1, 2, 3, 4, 6, 8, 11, 12, 13, 18)
+# IT, management, banking/finance and media/design can all include tech roles.
+JOBS_GE_CATEGORY_IDS = (6, 1, 3, 13)
 JOBS_GE_CATEGORY_URL = "https://jobs.ge/?page={page}&cid={cid}"
 JOBS_GE_MAX_PAGES = 30
 # Each detail page costs JOBS_GE_CRAWL_DELAY seconds; listings past the cap are fetched on later runs.
@@ -1033,7 +1031,7 @@ def fetch_jobs_ge_listings(
     known_ids = {str(i) for i in (known_ids or ())}
     jobs = []
     try:
-        listings = _jobs_ge_collect_listings(list_url)
+        listings = [row for row in _jobs_ge_collect_listings(list_url) if may_be_tech_role(row.get("title"))]
         if limit is not None:
             listings = listings[:limit]
 
@@ -1111,6 +1109,8 @@ def fetch_jobs_ge_listings(
                 )
                 continue
 
+            if not is_tech_role(item["title"], description):
+                continue
             city, country = _jobs_ge_extract_location(description)
             company = (item.get("company") or company_name).strip() or company_name
             jobs.append({
@@ -1366,17 +1366,8 @@ def fetch_remotive(api_url: str | None, aggregate_name: str, logo: str | None = 
 
 HR_GE_API = "https://api.p.hr.ge/public-portal/tenant/1/api/v3"
 HR_GE_IT_SPECIALIZATION = "738"
-# hr.ge specializations matching the role families in jobs/role_categories.py:
-# 712 education/social/NGO, 713 finance, 715 technicians/trades, 716 HR, 717 marketing,
-# 722 media/design, 725 quality/safety, 726 procurement, 728 construction/architecture,
-# 729 medicine, 730 banking, 731 education/science, 732 insurance, 733 administration/office,
-# 734 engineering, 738 IT, 739 sales/customer service, 740 energy/technical.
-# Left out: 714 logistics/drivers, 718 gambling, 721 agriculture, 724 sport, 727 hospitality,
-# 735 legal, 736 auto, 737 beauty, 741 security.
-HR_GE_SPECIALIZATION_CODES = (
-    "712", "713", "715", "716", "717", "722", "725", "726", "728",
-    "729", "730", "731", "732", "733", "734", "738", "739", "740",
-)
+# IT, media/design, banking, finance, engineering and project management.
+HR_GE_SPECIALIZATION_CODES = ("738", "722", "730", "713", "734", "733")
 
 
 def fetch_hr_ge(
@@ -1420,7 +1411,7 @@ def fetch_hr_ge(
         detail_fetches = 0
         for item in items:
             ann_id = item.get("announcementId")
-            if not ann_id:
+            if not ann_id or not may_be_tech_role(item.get("title")):
                 continue
             if str(ann_id) in known_ids or (
                 max_detail_fetches is not None and detail_fetches >= max_detail_fetches
@@ -1443,6 +1434,9 @@ def fetch_hr_ge(
                 detail = dr.json()["data"]["announcement"] or {}
             except Exception as e:
                 logger.warning("hr.ge detail fetch failed for %s: %s", ann_id, e)
+            description = clean_html_to_text(html.unescape(detail.get("description") or ""))
+            if not is_tech_role(item.get("title"), description):
+                continue
             app = detail.get("applicationDetails") or {}
             employer = "" if item.get("isAnonymous") else (item.get("customerName") or "").strip()
             locations = item.get("locations") or detail.get("addresses") or []
@@ -1452,7 +1446,7 @@ def fetch_hr_ge(
                 "company": employer or company_name,
                 "location": ", ".join(locations) or None,
                 "location_country": "Georgia",
-                "description": clean_html_to_text(html.unescape(detail.get("description") or "")),
+                "description": description,
                 "apply_url": app.get("applicationUrl") or app.get("websiteUrl") or f"https://www.hr.ge/announcement/{ann_id}",
                 "apply_email": app.get("email") or None,
                 "posted_at": parse_date(item.get("publishDate")),
@@ -1479,14 +1473,8 @@ def fetch_hr_ge(
 
 MYJOBS_GE_API = "https://api.myjobs.ge/api/ka/public/vacancies/v2"
 MYJOBS_GE_IT_CATEGORY = 726
-# myjobs.ge categories matching the role families in jobs/role_categories.py:
-# 43 education, 59 HR, 77 marketing, 98 medicine, 160 media, 196 construction, 259 office,
-# 307 banking, 395 finance, 471 management, 540 sales/trade, 583 energy, 707 design, 726 IT,
-# 746 project management.
-# Left out: 1 legal, 15 hospitality, 146 aesthetics, 236 service staff, 283 transport, 357 tourism,
-# 379 sports, 435 agriculture, 501 arts, 525 NGO, 600 auto, 629 gambling, 655 security,
-# 757 logistics, 872 production.
-MYJOBS_GE_CATEGORY_IDS = (43, 59, 77, 98, 160, 196, 259, 307, 395, 471, 540, 583, 707, 726, 746)
+# IT, design, project management and banking.
+MYJOBS_GE_CATEGORY_IDS = (MYJOBS_GE_IT_CATEGORY, 707, 746, 307)
 
 
 def fetch_myjobs_ge(
@@ -1519,6 +1507,9 @@ def fetch_myjobs_ge(
                 company = v.get("company") or {}
                 employer = (company.get("brand_name") or v.get("recruiter_company_name") or "").strip()
                 desc_html = v.get("description") or ""
+                description = clean_html_to_text(desc_html)
+                if not is_tech_role(v.get("title"), description):
+                    continue
                 page_url = f"https://www.myjobs.ge/ka/vacancy/{vid}"
                 # Some ads are just "details at this link" (e.g. a SmartRecruiters posting).
                 external = re.search(r"href=['\"](https?://[^'\"]+)['\"]", desc_html)
@@ -1529,7 +1520,7 @@ def fetch_myjobs_ge(
                     "company": employer or company_name,
                     "location": city,
                     "location_country": "Georgia",
-                    "description": clean_html_to_text(desc_html),
+                    "description": description,
                     "apply_url": external.group(1) if external else page_url,
                     "posted_at": parse_date(v.get("created_at")),
                     "platform": "myjobs.ge",
@@ -1555,13 +1546,8 @@ def fetch_myjobs_ge(
 
 
 JOBS_SS_GE_IT_SPHERE = 68
-# jobs.ss.ge spheres matching the role families in jobs/role_categories.py:
-# 47 construction, 48 technical services, 55 medicine/pharma, 59 office/admin, 63 finance,
-# 64 sales/retail, 65 banking, 67 medical engineering, 68 IT, 69 AML, 73 social media,
-# 74 media/journalism, 77 management/admin.
-# Left out: 4, 32 food, 41 beauty, 42 agriculture, 43 internships, 44 hospitality, 45 security,
-# 50 care, 52 other, 53 production, 57 drivers, 61 auto, 66 cleaning, 72 logistics, 75 art.
-JOBS_SS_GE_SPHERE_IDS = (47, 48, 55, 59, 63, 64, 65, 67, 68, 69, 73, 74, 77)
+# IT, banking and management.
+JOBS_SS_GE_SPHERE_IDS = (JOBS_SS_GE_IT_SPHERE, 65, 77)
 
 
 def fetch_jobs_ss_ge(
@@ -1614,7 +1600,8 @@ def fetch_jobs_ss_ge(
                 for v in items:
                     title = ((v.get("title") or {}).get("ka") or (v.get("title") or {}).get("text") or "").strip()
                     vid = v.get("id")
-                    if not title or vid in seen:
+                    description = clean_html_to_text((v.get("description") or {}).get("ka") or "")
+                    if vid in seen or not is_tech_role(title, description):
                         continue
                     seen.add(vid)
                     page_url = f"https://jobs.ss.ge/ka/details/{v.get('seoTitle') or 'vacancy'}-{vid}"
@@ -1625,7 +1612,7 @@ def fetch_jobs_ss_ge(
                         "company": employer or company_name,
                         "location": city,
                         "location_country": "Georgia",
-                        "description": clean_html_to_text((v.get("description") or {}).get("ka") or ""),
+                        "description": description,
                         "apply_url": page_url,
                         "posted_at": parse_date(v.get("startDate")),
                         "deadline": _parse_deadline(v.get("endDate")),

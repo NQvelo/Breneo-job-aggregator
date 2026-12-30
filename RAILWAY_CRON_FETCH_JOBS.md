@@ -53,8 +53,14 @@ If a run is still active when the next one is due, Railway skips the new run.
    most `AI_INTERNATIONAL_SHARE` percent (default 50); the Georgian boards split what is left, and jobs.ge / hr.ge only open that many detail pages. New jobs over the
    limit are left for later runs. Stored jobs are always refreshed. `--no-ai-limit` adds everything.
    `python manage.py trim_ai_backlog [--delete]` deletes waiting jobs beyond the newest `AI_JOBS_PER_DAY`.
-   - **Georgian boards** (jobs.ge, hr.ge, myjobs.ge, jobs.ss.ge) are read from every board category that
-     matches the role families below (category IDs are listed in `jobs/fetchers.py`). Onsite jobs in Georgia
+   - Use `--add-only` for a supplemental import that leaves all existing job rows untouched.
+   - **Tech roles only** across all sources. The title and, for ambiguous roles, the description
+     must establish technical work. Employer sector does not determine eligibility. A bank developer
+     qualifies and a bank cashier does not. Migration 0051 marks existing rows without deleting
+     jobs or their applications. Edits to the title or description recompute eligibility. The public
+     catalog, matching, search and enrichment queue all use this flag.
+   - **Georgian boards** (jobs.ge, hr.ge, myjobs.ge, jobs.ss.ge) use selected categories including
+     IT, design and banking (see `jobs/fetchers.py`). Onsite jobs in Georgia
      are kept. An ad cross-posted on several boards is kept once, preferring jobs.ge.
    - **International imports** require an explicit worldwide remote location or hiring statement,
      an eligible role, no conflicting restrictions and a public application form. Generic remote jobs

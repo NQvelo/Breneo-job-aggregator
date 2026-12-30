@@ -1,11 +1,4 @@
-"""
-Role families kept by the fetcher for international (English) job feeds.
-
-A listing is kept when its title matches one of these families. Roles outside them
-(drivers, cooks, cleaners, security guards, legal, ...) are skipped. Georgian boards
-are scoped by their own category IDs in `jobs/fetchers.py` instead, since their titles
-are in Georgian.
-"""
+"""Broad role labels for profile scoring and search. Feed admission lives in tech_roles."""
 
 from __future__ import annotations
 
@@ -220,10 +213,6 @@ def classify_role_family(title: str | None, description: str | None = None) -> s
     if text and head and _STACK_HINT.search(head) and re.search(r"(?i)\b(?:engineer|developer|staff)\b", text):
         return SOFTWARE_ENGINEERING
     return None
-
-
-def is_supported_role(job_dict: dict) -> bool:
-    return classify_role_family(job_dict.get("title"), job_dict.get("description")) is not None
 
 
 # Local search labels only. Do not change the international feed admission rules.

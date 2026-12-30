@@ -276,7 +276,7 @@ class EnrichCommandTests(TestCase):
             external_job_id="1", description=DESCRIPTION,
         )
         Job.objects.create(
-            title="Employer Role", company=self.company, platform="employer",
+            title="Employer Backend Engineer", company=self.company, platform="employer",
             external_job_id="e1", description=DESCRIPTION,
             skills_required=["Python", "Django", "Git", "Docker", "Redis"],
         )
@@ -299,7 +299,7 @@ class EnrichCommandTests(TestCase):
 
     def test_stops_after_repeated_failures(self):
         for i in range(2, 30):
-            Job.objects.create(title=f"Engineer {i}", company=self.company, platform="greenhouse",
+            Job.objects.create(title=f"Software Engineer {i}", company=self.company, platform="greenhouse",
                                external_job_id=str(i), description=DESCRIPTION)
         target = "jobs.management.commands.enrich_jobs_ai.summarize_job_with_ai"
         with patch(target, return_value=None):
@@ -307,7 +307,7 @@ class EnrichCommandTests(TestCase):
         self.assertIn("10 calls failed in a row", out)
 
     def test_stops_when_free_quota_is_used_up(self):
-        Job.objects.create(title="Engineer 2", company=self.company, platform="greenhouse",
+        Job.objects.create(title="Software Engineer 2", company=self.company, platform="greenhouse",
                            external_job_id="2", description=DESCRIPTION)
         result = ai.validate_ai_result(MODEL_OUTPUT, DESCRIPTION, self.job.title)
         result["_model"] = "groq:m1"
@@ -351,7 +351,7 @@ class AIOnlyListingTests(TestCase):
             external_job_id="1", description=DESCRIPTION,
         )
         self.employer_job = Job.objects.create(
-            title="Employer Role", company=self.company, platform="employer",
+            title="Employer Backend Engineer", company=self.company, platform="employer",
             external_job_id="e1", description=DESCRIPTION,
             skills_required=["Python", "Django", "Git", "Docker", "Redis"],
         )
@@ -394,7 +394,7 @@ class AIOnlyListingTests(TestCase):
         now = timezone.now()
         Job.objects.filter(pk=self.job.pk).update(posted_at=now - timedelta(days=9))
         jobs = [
-            Job.objects.create(title=f"Engineer {i}", company=self.company, platform="greenhouse",
+            Job.objects.create(title=f"Software Engineer {i}", company=self.company, platform="greenhouse",
                                external_job_id=f"n{i}", description=DESCRIPTION, posted_at=now - timedelta(days=i))
             for i in range(3)
         ]

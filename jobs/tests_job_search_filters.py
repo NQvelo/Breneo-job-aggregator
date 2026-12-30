@@ -45,7 +45,10 @@ class SearchTests(TestCase):
         self.urls = [reverse("job_search"), reverse("job-list")]
 
     def job(self, key, **fields):
-        params = dict(external_job_id=key, title=key, company=self.company, posted_at=self.now,
+        # Keep synthetic salary/date labels in the tech catalog.
+        from .tech_roles import is_tech_role
+        title = key if is_tech_role(key) else f"{key} - IT Support"
+        params = dict(external_job_id=key, title=title, company=self.company, posted_at=self.now,
                       location="Tbilisi", is_active=True)
         return Job.objects.create(**(params | fields))
 
@@ -162,13 +165,13 @@ class SearchTests(TestCase):
         self.check_ids([future, *jobs, undated], date_posted="all", sort="date")
 
     def test_relevance_before_pagination(self):
-        a = self.job("Python", skills_required=["Python", "Django"], posted_at=self.now-timedelta(days=2))
-        b = self.job("Python Engineer", skills_required=["Python"], posted_at=self.now-timedelta(days=1))
-        c = self.job("Engineer", skills_required=["Python"])
-        self.check_ids([a, b, c], query="Python", sort="relevance")
+        a = self.job("Python Engineer", skills_required=["Python", "Django"], posted_at=self.now-timedelta(days=2))
+        b = self.job("Senior Python Engineer", skills_required=["Python"], posted_at=self.now-timedelta(days=1))
+        c = self.job("Support Engineer", description="Software team seeks a Python Engineer", skills_required=["Python"])
+        self.check_ids([a, b, c], query="Python Engineer", sort="relevance")
         self.check_ids([a, c, b], skills="Django,python", sort="relevance")
         self.check_ids([a], skills="Django,python", sort="relevance", limit=1)
-        self.check_ids([c, b, a], query="Python", sort="date")
+        self.check_ids([c, b, a], query="Python Engineer", sort="date")
 
     def test_relevance_prioritizes_required_skills(self):
         required = self.job("Required", skills_required=["Python"], posted_at=self.now - timedelta(hours=1))

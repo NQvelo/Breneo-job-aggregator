@@ -92,6 +92,8 @@ class WorldwideDefaultTests(TestCase):
         _intl_item("9", "Frontend Developer", "Remote",
                    description="You must be located in the United States."),
         _intl_item("10", "QA Engineer", "Remote - Kenya", description="Remote role."),
+        _intl_item("12", "UI/UX Designer", "Remote - Worldwide"),
+        _intl_item("13", "Senior Software Engineer", "Anywhere in the world"),
         _intl_item("11", "DevOps Engineer", "Warsaw, Poland / Tbilisi, Georgia", description="Hybrid."),
     ]
 
@@ -110,7 +112,7 @@ class WorldwideDefaultTests(TestCase):
 
     def test_only_worldwide_positions_from_international_sources(self):
         self._run()
-        self.assertEqual(self._active_ids(), {"1", "4"})
+        self.assertEqual(self._active_ids(), {"12", "13"})
 
     def test_region_bypass_is_removed(self):
         with self.assertRaises(CommandError):
@@ -192,7 +194,7 @@ class InternationalLocationRuleTests(SimpleTestCase):
 
 def _jobs_ge_page(ids):
     rows = "".join(
-        f'<tr><td><a href="https://jobs.ge/ka/?view=jobs&id={i}">Job {i}</a></td></tr>' for i in ids
+        f'<tr><td><a href="https://jobs.ge/ka/?view=jobs&id={i}">Python Developer {i}</a></td></tr>' for i in ids
     )
     return f'<div class="regularEntries"><table>{rows}</table></div>'.encode()
 
@@ -231,15 +233,16 @@ class JobsGeCategoryTests(SimpleTestCase):
         by_id = {j["external_job_id"]: j for j in jobs}
         for ext_id in ("11", "12", "20"):
             self.assertTrue(by_id[ext_id].get("seen_only"))
-            self.assertEqual(by_id[ext_id]["title"], f"Job {ext_id}")
+            self.assertEqual(by_id[ext_id]["title"], f"Python Developer {ext_id}")
 
 
 class GeorgianBoardCategoryParamTests(SimpleTestCase):
     def test_hr_ge_searches_all_codes_and_skips_known_details(self):
         search = MagicMock()
         search.json.return_value = {"data": {"announcements": {"items": [
-            {"announcementId": 1, "title": "Accountant", "customerName": "Bank"},
-            {"announcementId": 2, "title": "Nurse", "customerName": "Clinic"},
+            {"announcementId": 3, "title": "Accountant", "customerName": "Software Co"},
+            {"announcementId": 1, "title": "Python Developer", "customerName": "Bank"},
+            {"announcementId": 2, "title": "IT Support", "customerName": "Clinic"},
         ], "totalCount": 2}}}
         detail = MagicMock()
         detail.json.return_value = {"data": {"announcement": {"description": "<p>Duties</p>"}}}
@@ -251,32 +254,34 @@ class GeorgianBoardCategoryParamTests(SimpleTestCase):
                          list(fetchers.HR_GE_SPECIALIZATION_CODES))
         self.assertEqual(get.call_count, 1)
         self.assertTrue(jobs[0]["seen_only"])
-        self.assertEqual(jobs[0]["title"], "Accountant")
-        self.assertEqual(jobs[1]["title"], "Nurse")
+        self.assertEqual(jobs[0]["title"], "Python Developer")
+        self.assertEqual(jobs[1]["title"], "IT Support")
 
     def test_myjobs_ge_requests_all_categories_and_drops_others(self):
         resp = MagicMock()
         resp.json.return_value = {"data": [
-            {"id": 1, "title": "Marketer", "category_data": {"id": 77}},
+            {"id": 1, "title": "UI Designer", "category_data": {"id": 707}},
+            {"id": 3, "title": "მოლარე-ოპერატორი", "category_data": {"id": 307}},
             {"id": 2, "title": "Bodyguard", "category_data": {"id": 655}},
-            {"id": 1, "title": "Marketer", "category_data": {"id": 77}},
+            {"id": 1, "title": "UI Designer", "category_data": {"id": 707}},
         ], "next_page_url": None}
         with patch.object(fetchers.httpx, "get", return_value=resp) as get:
             jobs = fetchers.fetch_myjobs_ge()
         categories = get.call_args.kwargs["params"]["categories"].split(",")
         self.assertEqual(sorted(int(c) for c in categories), sorted(fetchers.MYJOBS_GE_CATEGORY_IDS))
-        self.assertEqual([j["title"] for j in jobs], ["Marketer"])
+        self.assertEqual([j["title"] for j in jobs], ["UI Designer"])
 
-    def test_jobs_ss_ge_requests_all_spheres_without_title_filter(self):
+    def test_jobs_ss_ge_enforces_tech_titles_within_selected_spheres(self):
         client = MagicMock()
         client.__enter__.return_value = client
         client.cookies.get.return_value = "token"
         search = MagicMock()
         search.json.return_value = {"result": {"items": [
             {"id": 5, "title": {"ka": "ბუღალტერი"}},
+            {"id": 6, "title": {"ka": "IT სპეციალისტი"}},
         ], "totalCount": 1}}
         client.post.return_value = search
         with patch.object(fetchers.httpx, "Client", return_value=client):
             jobs = fetchers.fetch_jobs_ss_ge()
         self.assertEqual(client.post.call_args.kwargs["json"]["sphereId"], list(fetchers.JOBS_SS_GE_SPHERE_IDS))
-        self.assertEqual([j["title"] for j in jobs], ["ბუღალტერი"])
+        self.assertEqual([j["title"] for j in jobs], ["IT სპეციალისტი"])

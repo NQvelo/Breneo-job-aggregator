@@ -55,7 +55,7 @@ class JobSearchTwoCountriesTests(TestCase):
         self.company = Company.objects.create(name="Test Co", platform="test")
         # Job in USA (location_country set as by normalizer)
         self.job_us = Job.objects.create(
-            title="Engineer in US",
+            title="Backend Engineer in US",
             company=self.company,
             location="New York, NY, USA",
             location_country="USA",
@@ -67,7 +67,7 @@ class JobSearchTwoCountriesTests(TestCase):
         )
         # Job in UK
         self.job_uk = Job.objects.create(
-            title="Developer in UK",
+            title="Frontend Developer in UK",
             company=self.company,
             location="London, United Kingdom",
             location_country="United Kingdom",
@@ -79,7 +79,7 @@ class JobSearchTwoCountriesTests(TestCase):
         )
         # Job in France (should not match country=us,uk)
         self.job_fr = Job.objects.create(
-            title="Dev in France",
+            title="Software Engineer in France",
             company=self.company,
             location="Paris, France",
             location_country="France",
@@ -97,9 +97,9 @@ class JobSearchTwoCountriesTests(TestCase):
         results = response.data.get("results", [])
         self.assertEqual(len(results), 2, "Should return US and UK jobs, got: %s" % [r.get("title") for r in results])
         titles = {r["title"] for r in results}
-        self.assertIn("Engineer in US", titles)
-        self.assertIn("Developer in UK", titles)
-        self.assertNotIn("Dev in France", titles)
+        self.assertIn("Backend Engineer in US", titles)
+        self.assertIn("Frontend Developer in UK", titles)
+        self.assertNotIn("Software Engineer in France", titles)
 
     def test_search_two_countries_repeated_param(self):
         url = reverse("job_search") + "?country=us&country=uk"
@@ -108,8 +108,8 @@ class JobSearchTwoCountriesTests(TestCase):
         results = response.data.get("results", [])
         self.assertEqual(len(results), 2)
         titles = {r["title"] for r in results}
-        self.assertIn("Engineer in US", titles)
-        self.assertIn("Developer in UK", titles)
+        self.assertIn("Backend Engineer in US", titles)
+        self.assertIn("Frontend Developer in UK", titles)
 
     def test_city_filter_matches_job_location_only(self):
         """`city` filters Job.location (API city), not location_country."""
@@ -118,7 +118,7 @@ class JobSearchTwoCountriesTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
         results = response.data.get("results", [])
         self.assertEqual(len(results), 1)
-        self.assertEqual(results[0]["title"], "Dev in France")
+        self.assertEqual(results[0]["title"], "Software Engineer in France")
         self.assertEqual(response.data.get("filters", {}).get("city"), ["Paris"])
 
     def test_city_without_country_still_narrow(self):
@@ -126,13 +126,13 @@ class JobSearchTwoCountriesTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         results = response.data.get("results", [])
         self.assertEqual(len(results), 1)
-        self.assertEqual(results[0]["title"], "Developer in UK")
+        self.assertEqual(results[0]["title"], "Frontend Developer in UK")
 
     def test_exclude_job_ids_omits_applied_listings(self):
         url = reverse("job_search")
         response = self.client.get(url, {"exclude_job_ids": str(self.job_us.id)})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         titles = {row["title"] for row in response.data.get("results", [])}
-        self.assertNotIn("Engineer in US", titles)
-        self.assertIn("Developer in UK", titles)
-        self.assertIn("Dev in France", titles)
+        self.assertNotIn("Backend Engineer in US", titles)
+        self.assertIn("Frontend Developer in UK", titles)
+        self.assertIn("Software Engineer in France", titles)

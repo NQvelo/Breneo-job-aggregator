@@ -17,7 +17,7 @@ from jobs.worldwide_sources import (
     APPROVED_ATS, FREE_FEEDS, JEH_EMPLOYERS, FormVerifier, fetch_free_feed,
     fetch_jobs_every_hour, reserve_poll,
 )
-from jobs.role_categories import is_supported_role
+from jobs.tech_roles import is_tech_role, may_be_tech_role
 from jobs.ai_job_enrichment import ai_enrichment_enabled, ai_jobs_per_day, ai_pending_q
 import logging
 import os
@@ -69,7 +69,7 @@ def hide_disallowed_international_jobs() -> int:
             "raw": raw,
             "applicant_location_requirements": raw.get("applicantLocationRequirements"),
         }
-        if (not is_international_listing_allowed(check) or not is_supported_role(check)
+        if (not is_international_listing_allowed(check) or not is_tech_role(check["title"], check["description"])
                 or not job.last_seen_at or job.last_seen_at < stale
                 or (job.deadline and job.deadline <= timezone.now())):
             hide_ids.append(job.id)
@@ -81,15 +81,14 @@ def hide_disallowed_international_jobs() -> int:
 def _stored_detail_ids(platform: str) -> set:
     """External IDs already stored with a description, so the fetcher can skip their detail pages."""
     return set(
-        Job.objects.filter(platform=platform, external_job_id__isnull=False)
+        Job.objects.filter(platform=platform, is_tech_role=True, external_job_id__isnull=False)
         .exclude(description__isnull=True)
         .exclude(description="")
         .values_list("external_job_id", flat=True)
     )
 
 
-# International sources keep only remote jobs open worldwide, in one of the role
-# families in jobs/role_categories.py. Georgian boards are local and use their own categories.
+# All sources require tech roles. Only international boards must be remote worldwide.
 COMPANIES = [
     # Georgian boards: categories matching the role families (fetchers.py). Onsite jobs in Georgia
     # are kept. jobs.ge is listed first so an ad cross-posted on several boards keeps the jobs.ge copy.
@@ -120,8 +119,8 @@ def authorized_boards():
         yield {k: board[k] for k in ("name", "platform", "handle")}
 
 
-# Local Georgian boards: their category IDs already scope the roles and jobs are mostly onsite in
-# Georgia, so they skip the worldwide-remote and English title filters applied to international sources.
+# Local Georgian boards: jobs are mostly onsite in
+# Georgia, so they skip the worldwide-remote checks applied to international sources.
 LOCAL_GE_PLATFORMS = frozenset({"jobs.ge", "hr.ge", "myjobs.ge", "jobs.ss.ge"})
 
 
@@ -153,6 +152,8 @@ class Command(BaseCommand):
     help = "Fetch jobs from configured companies and store/update in DB"
 
     def add_arguments(self, parser):
+        parser.add_argument("--add-only", action="store_true",
+                            help="Import new listings without updating, hiding or deleting existing jobs.")
         parser.add_argument("--international-only", action="store_true",
                             help="Skip Georgian imports and their stale-job cleanup.")
         parser.add_argument(
@@ -180,6 +181,9 @@ class Command(BaseCommand):
         max_jobs = options.get("max_jobs")
         purge_jobs = options.get("purge_jobs")
         international_only = options.get("international_only")
+        add_only = options["add_only"]
+        if add_only and purge_jobs:
+            raise CommandError("Cannot combine --add-only with --purge-jobs")
         if international_only and purge_jobs:
             raise CommandError("Cannot combine --international-only with --purge-jobs")
         approved = list(authorized_boards())
@@ -199,8 +203,8 @@ class Command(BaseCommand):
                 )
                 logger.info("Purged all jobs before fetch (%s rows)", deleted)
             self.stdout.write(
-                "  International: verified worldwide remote, public application form, supported roles."
-                " Georgian boards: local categories."
+                "  International: verified worldwide remote, public application form, tech roles."
+                " Georgian boards: tech roles only."
             )
             logger.info("Starting job fetch command")
             
@@ -210,7 +214,7 @@ class Command(BaseCommand):
             logger.error(error_msg)
             sys.exit(1)
         
-        hidden = hide_disallowed_international_jobs()
+        hidden = 0 if add_only else hide_disallowed_international_jobs()
         if hidden:
             self.stdout.write(f"  Hid {hidden} ineligible international job(s)")
 
@@ -343,6 +347,20 @@ class Command(BaseCommand):
                         ext_id = str(ext_id).strip()[:255]
                     if not ext_id:
                         continue
+                    if add_only and (j.get("seen_only") or Job.objects.filter(
+                        platform=platform, external_job_id=ext_id
+                    ).exists()):
+                        seen_total += 1
+                        continue
+                    # Apply the same gate to every source before deduplication, verification or quota.
+                    if j.get("detail_failed"):
+                        company_complete = False
+                        continue
+                    if j.get("seen_only"):
+                        if not may_be_tech_role(j.get("title")):
+                            continue
+                    elif not is_tech_role(j.get("title"), j.get("description")):
+                        continue
                     # Georgian boards: keep local listings, but only the first copy of an ad
                     # cross-posted on several of them. Other platforms: worldwide remote + role families.
                     if platform in LOCAL_GE_PLATFORMS:
@@ -353,15 +371,13 @@ class Command(BaseCommand):
                             if local_owner.setdefault(local_key, platform) != platform:
                                 continue
                     else:
-                        if j.get("detail_failed"):
-                            company_complete = False
-                            continue
                         if (j.get("seen_only") or j.get("platform") != platform
-                                or not is_supported_role(j) or not verifier.verify(j)
+                                or not verifier.verify(j)
                                 or not is_international_listing_allowed(j)):
-                            Job.objects.filter(platform=platform, external_job_id=ext_id, is_active=True).update(
-                                is_active=False
-                            )
+                            if not add_only:
+                                Job.objects.filter(platform=platform, external_job_id=ext_id, is_active=True).update(
+                                    is_active=False
+                                )
                             continue
 
                     # Listed in the feed, but details were not loaded (already stored, over the
@@ -371,7 +387,8 @@ class Command(BaseCommand):
                         seen_update = {"last_seen_at": run_started_at, "is_active": True}
                         if j.get("deadline"):
                             seen_update["deadline"] = j["deadline"]
-                        Job.objects.filter(platform=platform, external_job_id=ext_id).update(**seen_update)
+                        Job.objects.filter(platform=platform, external_job_id=ext_id, is_tech_role=True,
+                                           title=j.get("title")).update(**seen_update)
                         seen_total += 1
                         continue
 
@@ -468,11 +485,15 @@ class Command(BaseCommand):
                             self.stdout.write(f"  ⊘ Skipping job '{defaults['title']}' - posted too long ago ({parsed_posted})")
                             continue
 
-                    job_obj, created = Job.objects.update_or_create(
+                    store = Job.objects.get_or_create if add_only else Job.objects.update_or_create
+                    job_obj, created = store(
                         platform=platform,
                         external_job_id=ext_id,
                         defaults=defaults,
                     )
+
+                    if add_only and not created:
+                        continue
 
                     # If posted_at still missing, try raw (first_published, updated_at, created_at)
                     if not job_obj.posted_at and isinstance(job_obj.raw, dict):
@@ -632,7 +653,7 @@ class Command(BaseCommand):
             # skip when --max-jobs stopped mid-company to avoid wrong inactive flags).
             # The feed was non-empty, so an empty found_ids means nothing passed the filters.
             try:
-                if company_complete and platform not in FREE_FEEDS:
+                if not add_only and company_complete and platform not in FREE_FEEDS:
                     if platform == "jobseveryhour":
                         qs = Job.objects.filter(platform=platform, raw__feed=comp["handle"])
                     elif comp.get("dynamic_company"):
@@ -666,14 +687,14 @@ class Command(BaseCommand):
         try:
             stale_cutoff = run_started_at - timedelta(days=STALE_JOB_GRACE_DAYS)
             stale_qs = (
-                Job.objects.filter(platform__in=LOCAL_GE_PLATFORMS)
+                Job.objects.filter(platform__in=LOCAL_GE_PLATFORMS, is_tech_role=True)
                 .filter(
                     Q(last_seen_at__lt=stale_cutoff)
                     | Q(last_seen_at__isnull=True, fetched_at__lt=stale_cutoff)
                 )
                 .exclude(deadline__gte=deadline_cutoff_ge(run_started_at))
             )
-            if international_only:
+            if international_only or add_only:
                 stale_qs = stale_qs.none()
             deleted_count, _ = stale_qs.delete()
             if deleted_count > 0:

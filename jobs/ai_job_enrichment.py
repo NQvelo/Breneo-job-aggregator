@@ -631,7 +631,7 @@ def ai_pending_q():
 
     no_sd = Q(structured_description__isnull=True)
     return (
-        Q(is_active=True)
+        Q(is_active=True, is_tech_role=True)
         & ~Q(platform="employer")
         & Q(description__isnull=False) & ~Q(description="")
         & (no_sd | ~Q(structured_description__has_key="ai"))

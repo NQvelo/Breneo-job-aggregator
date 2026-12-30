@@ -11,7 +11,7 @@ from django.utils import timezone as django_time
 from .fetchers import clean_html_to_text
 from .models import FeedPoll
 from .remote_worldwide_filter import blocked_source, direct_form_url, is_remote_worldwide_listing
-from .role_categories import is_supported_role
+from .tech_roles import may_be_tech_role
 from .utils import parse_date
 
 logger = logging.getLogger(__name__)
@@ -131,7 +131,7 @@ def jobs_from_rows(client, handle, rows):
         if not row.get("remote") and not re.search(r"home based|remote", row["location"] or "", re.I):
             continue
         job["workplace_type"] = "Remote"
-        if not is_remote_worldwide_listing(job) or not is_supported_role(job) or blocked_source(job):
+        if not is_remote_worldwide_listing(job) or not may_be_tech_role(job["title"]) or blocked_source(job):
             continue
         if row["url"] != f"{JEH}/job/{row['id']}/" or not re.fullmatch(r"[a-z0-9-]+", row["id"]):
             continue
