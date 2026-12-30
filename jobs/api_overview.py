@@ -327,7 +327,8 @@ class ApiOverviewView(View):
                 "response_envelope": RESPONSE_ENVELOPE,
                 "cv_view_workflow": CV_VIEW_WORKFLOW,
                 "job_search": {
-                    "minimum_skills_for_score": MIN_REQUIRED_SKILLS,
+                    "minimum_skills_for_score": 1,
+                    "full_weight_skills": MIN_REQUIRED_SKILLS,
                     "maximum_ai_required_skills": MAX_AI_SKILLS,
                     "parameters": [param.name for param in SEARCH_PARAMETERS],
                     "sort": SORTS,

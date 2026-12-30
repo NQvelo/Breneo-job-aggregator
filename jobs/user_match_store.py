@@ -11,14 +11,15 @@ from .match_score import MIN_RECOMMENDATION_PERCENT, UserSnapshot, parse_snapsho
 from .skill_variants import MIN_REQUIRED_SKILLS
 from .models import UserJobMatch, UserMatchSnapshot
 
-SCORING_VERSION = 3
+SCORING_VERSION = 4
 
 
 def snapshot_payload(snapshot: UserSnapshot) -> dict:
     return {
         "scoringVersion": SCORING_VERSION,
         "behaviorVersion": snapshot.preferences.version if snapshot.preferences else None,
-        "minimumSkillsForScore": MIN_REQUIRED_SKILLS,
+        "minimumSkillsForScore": 1,
+        "fullWeightSkills": MIN_REQUIRED_SKILLS,
         "minimumMatchPercent": MIN_RECOMMENDATION_PERCENT,
         "userId": snapshot.user_id,
         "profileVersion": snapshot.profile_version,
@@ -82,6 +83,8 @@ def stored_payloads(snapshot: UserSnapshot, scope: str, request=None) -> list[di
         score = score_job(job, snapshot)
         if score.recommendable:
             ranked.append((rank_key(job, score), job_match_payload(job, score, request)))
+    direct = [row for row in ranked if row[1]["recommendation_kind"] == "direct"]
+    ranked = direct or ranked
     ranked.sort(key=lambda row: row[0], reverse=True)
     return [payload for _, payload in ranked]
 

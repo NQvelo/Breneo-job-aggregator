@@ -57,7 +57,7 @@ def seniority_window(user_seniority: str) -> list[str] | None:
 
 
 def _apply_skill_overlap(qs, skills: list[str]):
-    """Require overlap only when a job has enough requirements for a skill score."""
+    """Require overlap only for full-weight skill lists."""
     unscored = ~scorable_skills_q()
     vendor = connections[qs.db].vendor
     if vendor == "postgresql":
@@ -131,6 +131,8 @@ def rank_key(job, score):
 def ranked_scores(qs, snapshot, limit, *, search_sort=None, keep_ids=()):
     """Preserve explicit search ordering. Relevance considers every eligible row."""
     retained = {}
+    related = []
+    retained_related = {}
 
     def scored():
         for job in qs.values_list(*_SCORE_FIELDS, named=True).iterator(chunk_size=500):
@@ -139,12 +141,20 @@ def ranked_scores(qs, snapshot, limit, *, search_sort=None, keep_ids=()):
                 continue
             if search_sort and score.match_percent == 0 and score.skills_percent is not None:
                 continue
+            if search_sort is None and score.related:
+                related.append((rank_key(job, score), score))
+                if job.id in keep_ids:
+                    retained_related[job.id] = score
+                continue
             if job.id in keep_ids:
                 retained[job.id] = score
             yield rank_key(job, score), score
 
     if search_sort in (None, "relevance"):
         rows = nlargest(limit, scored(), key=lambda row: row[0])
+        if not rows and related:
+            rows = nlargest(limit, related, key=lambda row: row[0])
+            retained = retained_related
     else:
         rows = islice(scored(), limit)
     return {key[-1]: score for key, score in rows} | retained

@@ -57,7 +57,7 @@ class MinimumSkillsTests(TestCase):
     def test_short_list_is_searchable_and_visible_in_detail(self):
         valid = self.job("valid", FIVE)
         short = self.job("short", [*FIVE[:4], " python ", ""])
-        self.assertIsNone(score_job(short, parse_snapshot(PROFILE)).skills_percent)
+        self.assertEqual(score_job(short, parse_snapshot(PROFILE)).skills_percent, 25)
         self.assertEqual(score_job(valid, parse_snapshot(PROFILE)).skills_percent, 20)
         for path in (reverse("job_search"), reverse("job-list")):
             response = self.client.get(path, {"limit": 2, "skills": "python"})
@@ -77,7 +77,7 @@ class MinimumSkillsTests(TestCase):
         job.refresh_from_db()
         job.save()
         self.assertEqual(len(job.skills_required), 4)
-        self.assertIsNone(self.post("/one", jobId=job.pk).data["skills_percent"])
+        self.assertEqual(self.post("/one", jobId=job.pk).data["skills_percent"], 25)
         self.assertTrue(Job.objects.filter(visible_jobs_q()).exists())
         self.assertFalse(Job.objects.filter(ai_pending_q()).exists())
         with override_settings(AI_ONLY_LISTINGS=False):
@@ -97,7 +97,7 @@ class MinimumSkillsTests(TestCase):
         self.assertEqual(self.post().data, [])
         rows = self.post("/search").data
         self.assertEqual({row["id"]: (row["match_percent"], row["skills_percent"]) for row in rows},
-                         {short.pk: (21, None), empty.pk: (0, None)})
+                         {short.pk: (38, 0), empty.pk: (0, None)})
         self.assertEqual(self.post("/one", jobId=empty.pk).data["match_percent"], 0)
 
     @patch.dict("os.environ", {"EMPLOYER_POST_SECRET": "test-editor"})
@@ -110,7 +110,7 @@ class MinimumSkillsTests(TestCase):
         }, format="json", **headers)
         self.assertEqual(response.status_code, 201, response.content)
         job_id = response.data["id"]
-        self.assertIsNone(self.post("/one", jobId=job_id).data["skills_percent"])
+        self.assertEqual(self.post("/one", jobId=job_id).data["skills_percent"], 25)
         self.assertTrue(Job.objects.filter(visible_jobs_q()).exists())
         response = self.client.patch(reverse("employer_job_detail", args=[job_id]), {
             "skills_required": FIVE, "full_description": DESCRIPTION + " Updated."
@@ -129,7 +129,7 @@ class MinimumSkillsTests(TestCase):
 
     def test_search_stored_list_and_single_score_redistribute_skill_weight(self):
         job = self.job("cached", FIVE)
-        for skills, expected in [(FIVE, (67, 20)), (FIVE[:4], (100, None)), (FIVE, (67, 20))]:
+        for skills, expected in [(FIVE, (67, 20)), (FIVE[:4], (73, 25)), (FIVE, (67, 20))]:
             job.skills_required = skills
             job.save(update_fields=["skills_required"])
             for path in ("", "/search", "/one"):
@@ -148,7 +148,7 @@ class MinimumSkillsTests(TestCase):
             call_command("enrich_jobs_ai", stdout=output)
             call_command("enrich_jobs_ai", stdout=output)
         self.assertEqual(provider.call_count, 1)
-        self.assertIn("1 without a skill score", output.getvalue())
+        self.assertIn("1 below full skill weight", output.getvalue())
         self.assertTrue(Job.objects.filter(visible_jobs_q()).exists())
 
     @override_settings(GROQ_API_KEY="test", GEMINI_API_KEY="")

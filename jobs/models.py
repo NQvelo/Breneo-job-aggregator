@@ -35,7 +35,7 @@ def ai_ready_q():
 
 
 def scorable_skills_q():
-    # Stored requirements are normalized and distinct. Only scoring uses this gate.
+    # Stored requirements are normalized and distinct. Only full-weight lists require overlap in SQL.
     return Q(**{f"skills_required__{MIN_REQUIRED_SKILLS - 1}__isnull": False})
 
 
@@ -242,6 +242,25 @@ class CompanyStaffMembership(models.Model):
 
     def __str__(self) -> str:
         return f"{self.company_id}:{self.external_user_id}"
+
+
+class MatchImpression(models.Model):
+    """First visible home card per candidate, vacancy and Georgian calendar day."""
+    user_id = models.CharField(max_length=255)
+    job = models.ForeignKey("Job", on_delete=models.CASCADE)
+    day = models.DateField(db_index=True)
+    shown_at = models.DateTimeField(db_index=True)
+    base_position = models.PositiveIntegerField()
+    position = models.PositiveIntegerField()
+    related = models.BooleanField()
+    already_saved = models.BooleanField()
+    saved_at = models.DateTimeField(null=True)
+    applied_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user_id", "job", "day"], name="uniq_daily_match_impression"),
+        ]
 
 
 class JobDetailView(models.Model):

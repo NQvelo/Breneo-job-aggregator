@@ -224,7 +224,7 @@ def has_stored_skills(skills) -> bool:
     return any(isinstance(item, str) and item.strip() for item in skills)
 
 
-# The scoring threshold applies to distinct, normalized job requirements,
+# The full-weight threshold applies to distinct, normalized job requirements,
 # independently of the number of skills in a candidate's profile.
 MIN_REQUIRED_SKILLS = 5
 MAX_AI_SKILLS = 20

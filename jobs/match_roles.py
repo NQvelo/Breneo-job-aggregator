@@ -47,6 +47,32 @@ _RELATED = (
     {"support_specialist", "support_lead", "technical_support"}, {"recruiter", "talent"},
 )
 DISTANT_SPECIALTY_PERCENT = 25
+ADJACENT_PERCENT = 40
+# Only explicit, transferable specialties may fill an otherwise empty feed.
+_ADJACENT = (
+    {"product_designer", "graphic", "ui", "ux"},
+    {"graphic", "motion"}, {"project_manager", "product_manager", "product_owner", "scrum"},
+    {"data_analyst", "business_analyst", "bi"}, {"devops", "sysadmin", "network"},
+    {"customer_success", "support_specialist", "account_manager"},
+    {"accountant", "auditor", "financial_analyst"}, {"copywriter", "content_marketing", "content_writer"},
+)
+# Anchor stems at word boundaries so short fragments do not override unrelated titles.
+_LOCAL_ROLES = (
+    (r"(?:პროდუქტის|პროდუქტების)\s+დიზაინერ\w*", "product_designer"),
+    (r"(?:გრაფიკულ\w*|გრაფიკ)\s+დიზაინერ\w*", "graphic"),
+    (r"(?:ui\s*[/&-]\s*ux|ux\s*[/&-]\s*ui|ux)\s*დიზაინერ\w*", "ux"),
+    (r"ui\s*დიზაინერ\w*", "ui"),
+    (r"პროექტ(?:ის|ების)\s+(?:მენეჯერ|ხელმძღვანელ|მართვის სპეციალისტ)\w*", "project_manager"),
+    (r"პროგრამ(?:ის|ების)\s+(?:მენეჯერ|ხელმძღვანელ)\w*", "program_manager"),
+    (r"მონაცემ(?:თა|ების)\s+ანალიტიკოს\w*", "data_analyst"),
+    (r"ბიზნეს(?:ის)?[ -]+ანალიტიკოს\w*", "business_analyst"),
+    (r"(?:ბუღალტერ|ბუღალტრ)(?:ი|ის|ს|მა|ად)?", "accountant"),
+    (r"მომხმარებელ(?:თა|ების)\s+(?:მომსახურების|მხარდაჭერის)\s+(?:სპეციალისტ|ოპერატორ)\w*", "support_specialist"),
+    (r"ადამიანური რესურსების (?:სპეციალისტ|მენეჯერ)\w*", "hr_generalist"),
+)
+_LOCAL_ROLES = tuple((re.compile(r"\b(?:" + pattern + r")\b"), slug) for pattern, slug in _LOCAL_ROLES)
+_DESIGN = re.compile(r"\b(?:დიზაინ(?:ის)?[ -]+კოორდინატორ\w*|დიზაინერ(?:ი|ის|მა|ს|ად)?|design coordinator)\b")
+
 
 # Never infer from one shared tool such as Git or Excel.
 _SIGNALS = {
@@ -68,9 +94,14 @@ def resolve_role(title="", category="", family=""):
         return Role(_FAMILY_NAMES[title])
     # Prefer a named role to an incidental technology in "Data Engineer (Python)".
     head = re.split(r"\s*(?:\(|,|\|| — | - )", title, maxsplit=1)[0]
+    for pattern, local_slug in _LOCAL_ROLES:
+        if pattern.search(head):
+            return _BY_SLUG[local_slug]
     slug = match_role_slug(head) or (match_role_slug(title) if head != title else None)
     if slug in _BY_SLUG:
         return _BY_SLUG[slug]
+    if _DESIGN.search(head):
+        return Role(roles.DESIGN)
     # "Engineer" alone is ambiguous. The feed groups it with trades.
     generic = re.fullmatch(r"(?:(?:junior|senior|mid|lead|staff) )?engineer(?: [ivx]+)?", title)
     label = None if generic else (family or roles.search_role_family(title, None))
@@ -106,6 +137,10 @@ def profession_percent(job, role, profession):
     target = resolve_role(title, getattr(job, "role_category", ""), getattr(job, "role_family", ""))
     if not target.family:
         return None
+    if (role.specialty != target.specialty
+            and any({role.specialty, target.specialty} <= pair for pair in _ADJACENT)
+            and not any({role.specialty, target.specialty} <= pair for pair in _RELATED)):
+        return ADJACENT_PERCENT
     if target.family != role.family:
         return 0
     if not target.specialty or not role.specialty:

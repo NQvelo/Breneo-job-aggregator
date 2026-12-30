@@ -124,6 +124,6 @@ class Command(BaseCommand):
             self.stdout.write(self.style.WARNING(f"  ⊘ Stopped: {stop_reason}"))
         by_model = ", ".join(f"{m}: {n}" for m, n in sorted(models.items())) or "none"
         self.stdout.write(self.style.SUCCESS(
-            f"  ✓ Summarized {done} job(s), {insufficient} without a skill score, {failed} failed, {busy} postponed (rate limits / network), "
+            f"  ✓ Summarized {done} job(s), {insufficient} below full skill weight, {failed} failed, {busy} postponed (rate limits / network), "
             f"{len(pending) - done - failed - busy} left (by model: {by_model})"
         ))

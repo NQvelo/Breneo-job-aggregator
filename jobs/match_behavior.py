@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from .match_roles import resolve_role
 from .match_score import parse_industry_tags
-from .models import JOB_DEADLINE_TZ, Job, JobApplication, JobDetailView
+from .models import JOB_DEADLINE_TZ, Job, JobApplication, JobDetailView, MatchImpression
 from .skill_variants import required_skills
 
 WINDOW_DAYS = 90
@@ -39,6 +39,7 @@ def record_view(user_id, job_id):
 
 
 def purge_expired_views():
+    MatchImpression.objects.filter(day__lte=georgia_date() - timedelta(days=WINDOW_DAYS)).delete()
     JobDetailView.objects.filter(viewed_on__lte=georgia_date() - timedelta(days=WINDOW_DAYS)).delete()
 
 

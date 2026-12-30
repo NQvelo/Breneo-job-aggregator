@@ -12,8 +12,8 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, Spec
 
 from django.views.generic import TemplateView
 
-from jobs.internal_match_views import JobMatchOneView, JobMatchSearchView, JobMatchesView, RecordJobView
-from jobs.models import JobDetailView, UserJobMatch
+from jobs.internal_match_views import JobMatchOneView, JobMatchSearchView, JobMatchesView, RecordJobView, MatchImpressionsView
+from jobs.models import JobDetailView, UserJobMatch, MatchImpression
 
 
 def health(request):
@@ -25,12 +25,13 @@ def health(request):
 @require_safe
 def matching_ready(request):
     """Check the deployed schema independently of the DB-free liveness probe."""
-    required = {"0047_match_profession", "0048_candidate_job_views"}
+    required = {"0047_match_profession", "0048_candidate_job_views", "0049_match_impressions"}
     try:
         applied = MigrationRecorder.Migration.objects.filter(app="jobs", name__in=required)
         ready = set(applied.values_list("name", flat=True)) == required
         # Resolve the actual columns without selecting any candidate records.
         UserJobMatch.objects.filter(pk=0, profession_percent=0).exists()
+        MatchImpression.objects.filter(pk=0, base_position=0).exists()
         JobDetailView.objects.filter(pk=0, viewed_on__isnull=False).exists()
     except DatabaseError:
         ready = False
@@ -45,6 +46,7 @@ urlpatterns = [
     path("internal/job-matches/", JobMatchesView.as_view(), name="internal_job_matches_slash"),
     path("internal/job-matches/search", JobMatchSearchView.as_view(), name="internal_job_match_search"),
     path("internal/job-matches/search/", JobMatchSearchView.as_view(), name="internal_job_match_search_slash"),
+    path("internal/job-matches/impressions", MatchImpressionsView.as_view()),
     path("internal/job-matches/view", RecordJobView.as_view(), name="internal_job_view"),
     path("internal/job-matches/one", JobMatchOneView.as_view(), name="internal_job_match_one"),
     path("internal/job-matches/one/", JobMatchOneView.as_view(), name="internal_job_match_one_slash"),

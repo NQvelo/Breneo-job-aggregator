@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .match_roles import DISTANT_SPECIALTY_PERCENT, Role, profession_percent, profile_role
+from .match_roles import ADJACENT_PERCENT, DISTANT_SPECIALTY_PERCENT, Role, profession_percent, profile_role
 from .skill_variants import MIN_REQUIRED_SKILLS, normalize_skill_list, required_skills
 
 if TYPE_CHECKING:
@@ -149,6 +149,10 @@ class MatchScore:
         return self.match_percent - self.behavior_bonus
 
     @property
+    def related(self):
+        return self.profession_percent == ADJACENT_PERCENT
+
+    @property
     def recommendable(self):
         # Personalization never promotes a job past an eligibility threshold.
         return (
@@ -261,7 +265,7 @@ def parse_snapshot(payload: dict) -> UserSnapshot:
 
 
 def _skills_percent(required: list[str], user_skills: list[str]) -> int | None:
-    if not user_skills or len(required) < MIN_REQUIRED_SKILLS:
+    if not user_skills or not required:
         return None
     user_set = set(user_skills)
     matched = sum(1 for skill in required if skill in user_set)
@@ -421,7 +425,9 @@ def _job_years(value) -> float | None:
 
 def score_job(job, snapshot: UserSnapshot) -> MatchScore:
     """Score one job from its stored match card. Does not read the description."""
-    skills = _skills_percent(required_skills(getattr(job, "skills_required", None)), snapshot.skills)
+    required = required_skills(getattr(job, "skills_required", None))
+    skills = _skills_percent(required, snapshot.skills)
+    skill_weight = 35 * min(len(required), MIN_REQUIRED_SKILLS) / MIN_REQUIRED_SKILLS
     experience = _experience_percent(
         parse_seniority(getattr(job, "seniority", None)),
         snapshot.seniority,
@@ -431,13 +437,16 @@ def score_job(job, snapshot: UserSnapshot) -> MatchScore:
     industry = _industry_percent(getattr(job, "industry_tags", None), snapshot.industry_years)
     profession = profession_percent(job, snapshot.role, snapshot.profession)
     # Keep the original 50:30:20 ratio when no profession is comparable.
-    components = ((30, profession), (35, skills), (21, experience), (14, industry))
+    components = ((30, profession), (skill_weight, skills), (21, experience), (14, industry))
     weight = sum(w for w, value in components if value is not None)
     points = sum(w * value for w, value in components if value is not None)
     # Secondary signals alone cannot justify a perfect match in search/detail.
     # Leave their original point values intact until a primary signal is available.
     if profession is None and skills is None:
         weight = 100
+    elif profession is None:
+        # Do not inflate one shared skill to 100% by renormalizing a thin sample.
+        weight += 35 - skill_weight
     overall = points / weight
     multiplier = 1.0
 

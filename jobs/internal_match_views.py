@@ -12,6 +12,8 @@ from __future__ import annotations
 import hmac
 
 from django.conf import settings
+from django.core.signing import BadSignature
+from .match_metrics import attach_impressions, record_impressions
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from drf_spectacular.utils import extend_schema
@@ -143,6 +145,7 @@ def job_match_payload(job, score, request=None) -> dict:
         "match_percent": score.match_percent,
         "base_match_percent": score.base_match_percent,
         "behavior_bonus": score.behavior_bonus,
+        "recommendation_kind": "related" if score.related else "direct",
         "profession_percent": score.profession_percent,
         "skills_percent": score.skills_percent,
         "experience_percent": score.experience_percent,
@@ -174,6 +177,8 @@ class JobMatchesView(InternalMatchView):
             return Response({"error": str(exc)}, status=400, headers=_NO_STORE)
 
         payload = matches_for_request(snapshot, scope, limit, request)
+        if body.get("includeImpressions") is True:
+            attach_impressions(snapshot.user_id, payload)
         return Response(payload, headers=_NO_STORE)
 
 
@@ -256,3 +261,17 @@ class RecordJobView(InternalMatchView):
         if not Job.objects.filter(visible_jobs_q(), pk=job_id).exists():
             return Response({"error": "Job not found."}, status=404, headers=_NO_STORE)
         return Response({"recorded": record_view(user_id.strip(), job_id)}, headers=_NO_STORE)
+
+
+class MatchImpressionsView(InternalMatchView):
+    @extend_schema(exclude=True)
+    def post(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        uid = data.get("userId")
+        try:
+            if not isinstance(uid, str) or not uid.strip() or len(uid) > 255:
+                raise ValueError
+            record_impressions(uid, data.get("tokens"))
+        except (ValueError, BadSignature):
+            return Response({"error": "Invalid impression."}, status=400, headers=_NO_STORE)
+        return Response({"accepted": True}, headers=_NO_STORE)

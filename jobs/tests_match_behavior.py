@@ -166,3 +166,76 @@ class MatchingReadinessTests(TestCase):
             self.assertEqual(response.content, b"unavailable")
             self.assertIn("no-store", response["Cache-Control"])
             self.assertEqual(self.client.get("/health/").status_code, 200)
+
+
+@override_settings(INTERNAL_API_KEY=KEY)
+class RecommendationTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.company = Company.objects.create(name="Examples")
+        self.uid = "candidate"
+        self.profile = dict(userId=self.uid, profileVersion="1", scope="worldwide", limit=9,
+                            skills=["Figma"], profession="Product Designer", seniority="mid")
+
+    def job(self, title, skills=()):
+        return Job.objects.create(title=title, company=self.company, external_job_id=title,
+                                  platform="employer", location_country="Germany", location="Berlin",
+                                  skills_required=list(skills), seniority="mid")
+
+    def request(self, path="", **body):
+        return self.client.post(PATH + path, self.profile | body, format="json", HTTP_X_INTERNAL_KEY=KEY)
+
+    def test_roles_partial_skills_and_related_only_when_empty(self):
+        from .match_roles import resolve_role
+        for title, slug in [("პროექტების ხელმძღვანელი", "project_manager"),
+                            ("მონაცემების ანალიტიკოსი", "data_analyst"),
+                            ("გრაფიკული დიზაინერის", "graphic")]:
+            self.assertEqual(resolve_role(title).specialty, slug)
+        related = self.job("გრაფიკული დიზაინერი", ["Figma", "Photoshop"])
+        self.job("Accountant", ["Figma"])
+        rows = self.request().data
+        self.assertEqual([r["id"] for r in rows], [related.pk])
+        self.assertEqual(rows[0]["recommendation_kind"], "related")
+        self.assertGreaterEqual(rows[0]["base_match_percent"], 35)
+        direct = self.job("დიზაინ კოორდინატორი", ["Figma", "Excel", "Jira", "Git"])
+        refresh_all_stored_profiles()
+        rows = self.request().data
+        self.assertEqual([r["id"] for r in rows], [direct.pk])
+        self.assertEqual(rows[0]["recommendation_kind"], "direct")
+        self.assertEqual(rows[0]["skills_percent"], 25)
+        self.assertEqual(rows[0]["profession_percent"], 75)
+        self.assertEqual(rows[0]["match_percent"], 64)
+        self.assertEqual(self.request("/one", jobId=direct.id).data, rows[0])
+
+    def test_related_cannot_cross_cutoff_or_hide_applied(self):
+        job = self.job("Graphic Designer", ["Excel", "Jira", "Git", "Word"])
+        self.assertEqual(self.request(seniority="unknown").data, [])
+        JobApplication.objects.create(job=job, external_user_id=self.uid, applied_at=timezone.now())
+        self.assertEqual(self.request(skills=["Excel"]).data, [])
+
+    def test_daily_impressions_trusted_rank_and_conversions(self):
+        from .models import MatchImpression
+        from .match_metrics import metrics
+        from .match_behavior import record_view
+        origin = self.job("UX Designer")
+        job = self.job("UX Designer (Web)")
+        self.job("UI Designer")
+        record_view(self.uid, origin.pk)
+        rows = self.request(includeImpressions=True).data
+        token = next(r["impression_token"] for r in rows if r["id"] == job.pk)
+        self.assertEqual(self.request("/impressions", tokens=[token], userId="other").status_code, 400)
+        self.assertEqual(self.request("/impressions", tokens=[token + "x"]).status_code, 400)
+        for _ in range(2):
+            self.assertEqual(self.request("/impressions", tokens=[token, token]).status_code, 200)
+        impression = MatchImpression.objects.get()
+        self.assertLess(impression.position, impression.base_position)
+        self.assertEqual(JobDetailView.objects.count(), 1)
+        svc = JobApplicationService()
+        who = ApplicantProfile(self.uid)
+        with self.captureOnCommitCallbacks(execute=True):
+            svc.save_job(who, job.pk)
+        with self.captureOnCommitCallbacks(execute=True):
+            svc.apply(who, job.pk)
+        counts = next(row for row in metrics(28, True) if row["promoted"] and not row["related"])
+        self.assertEqual((counts["impressions"], counts["saves"], counts["applies"]), (1, 1, 1))
+        self.assertFalse(any(row["impressions"] for row in metrics(28)))

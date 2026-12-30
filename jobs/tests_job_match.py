@@ -630,12 +630,15 @@ class ProfessionScoreTests(TestCase):
     def test_missing_components_and_real_zero_have_different_denominators(self):
         snap = parse_snapshot(_snapshot(profession="Backend Engineer", skills=BACKEND, seniority="unknown",
                                         yearsExperienceTotal=None, industryYears={}, languages=[]))
-        job = _card(title="Backend Developer", skills_required=["Go", "Rust"])
+        job = _card(title="Backend Developer", skills_required=[])
         missing = score_job(job, snap)
         self.assertEqual(missing.match_percent, 100)
         self.assertIsNone(missing.experience_percent)
         self.assertIsNone(missing.industry_percent)
         self.assertIsNone(missing.skills_percent)
+        job.skills_required = ["Go", "Rust"]
+        partial = score_job(job, snap)
+        self.assertEqual((partial.skills_percent, partial.match_percent), (0, 68))
         job.skills_required = ["Go", "Rust", "C++", "Swift", "Kotlin"]
         mismatch = score_job(job, snap)
         self.assertEqual(mismatch.skills_percent, 0)
