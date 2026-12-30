@@ -10,7 +10,10 @@ DERIVED = {"company_history", "title_fallback", "description_hint", *TRUSTED} - 
 def direct(job):
     # Preserve pre-existing and employer-entered tags, including custom sectors.
     if job.industry_tags and job.industry_tags.strip() and job.industry_source not in DERIVED:
-        return job.industry_tags, "manual"
+        # Old imports have no provenance. A single client-specific vacancy must
+        # not establish the sector of every other job at the same employer.
+        source = "manual" if job.platform == "employer" or job.industry_source == "manual" else "legacy"
+        return job.industry_tags, source
     raw = job.raw if isinstance(job.raw, dict) else {}
     company = job.company if job.company_id else None
     details = company.additional_details if company and isinstance(company.additional_details, dict) else {}

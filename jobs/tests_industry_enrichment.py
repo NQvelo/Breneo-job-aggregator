@@ -37,6 +37,17 @@ class IndustryTests(TestCase):
         self.assertEqual(self.job("factory", description="ვენტილაციის წარმოებაში ვეძებთ პროექტის მენეჯერს").industry_tags,
                          "manufacturing")
 
+    def test_unknown_legacy_import_is_preserved_but_never_shared(self):
+        org = Company.objects.create(name="Imported service provider")
+        original = Job.objects.create(company=org, title="Analyst", platform="lever", external_job_id="one",
+                                      industry_tags="insurance", is_active=False)
+        peer = self.job("peer", org.name)
+        call_command("backfill_industry_tags", all=True, stdout=StringIO())
+        original.refresh_from_db()
+        peer.refresh_from_db()
+        self.assertEqual((original.industry_tags, original.industry_source), ("insurance", "legacy"))
+        self.assertFalse(peer.industry_tags)
+
     def test_only_consistent_company_evidence_is_reused(self):
         self.job("trusted", raw={"sector": "ჯანდაცვა"})
         peer = self.job("peer")

@@ -18,7 +18,7 @@ _ORG = {
     "logistics": r"ლოგისტიკური კომპანია|სატრანსპორტო კომპანია|საკურიერო კომპანია|logistics company|freight forwarder",
     "food service": r"რესტორანი|კაფე|რესტორნების ქსელი|სწრაფი კვების ქსელი|restaurant|cafe",
     "technology": r"ტექნოლოგიური კომპანია|პროგრამული უზრუნველყოფის კომპანია|software (?:development )?company|technology company|software studio",
-    "manufacturing": r"ქარხანა|საწარმოო კომპანია|საწარმო|manufacturing company",
+    "manufacturing": r"ქარხანა|საწარმოო კომპანია|საწარმო(?! დანადგარ)|manufacturing company",
     "telecom": r"სატელეკომუნიკაციო კომპანია|ინტერნეტ პროვაიდერი|internet service provider",
     "nonprofit": r"არასამთავრობო ორგანიზაცია|საქველმოქმედო ფონდი|charitable foundation",
 }
@@ -85,6 +85,6 @@ def industry_clue(company, title, description):
 def shareable(name):
     key = company_key(name)
     if len(key) < 3 or key in {"კომპანია", "დამსაქმებელი", "ორგანიზაცია", "კერძო კომპანია", "ვაკანსია",
-                               "unknown", "company", "confidential", "hr ge", "hrge", "jobs ge", "myjobs ge"}:
+                               "unknown", "company", "confidential", "hr ge", "hrge", "hrra", "jobs ge", "myjobs ge"}:
         return False
     return not re.search(r"recruit|დასაქმების სააგენტო|რეკრუტ|staffing|anonymous|კონფიდენციალ", key)
