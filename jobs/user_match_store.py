@@ -11,7 +11,7 @@ from .match_score import MIN_RECOMMENDATION_PERCENT, UserSnapshot, parse_snapsho
 from .skill_variants import MIN_REQUIRED_SKILLS
 from .models import UserJobMatch, UserMatchSnapshot
 
-SCORING_VERSION = 4
+SCORING_VERSION = 5
 
 
 def snapshot_payload(snapshot: UserSnapshot) -> dict:
@@ -96,13 +96,20 @@ def matches_for_request(snapshot: UserSnapshot, scope: str, limit: int, request=
             defaults={"profile_version": snapshot.profile_version, "snapshot": {}, "match_limit": limit},
         )
         snapshot = personalize(snapshot)
+        refreshed = False
         if (profile.snapshot != snapshot_payload(snapshot) or profile.last_refreshed_at is None
                 or georgia_date(profile.last_refreshed_at) < georgia_date() or limit > profile.match_limit):
             _refresh(profile, snapshot, limit)
+            refreshed = True
         elif profile.match_limit != limit:
             profile.match_limit = limit
             profile.save(update_fields=["match_limit", "updated_at"])
-        return stored_payloads(snapshot, scope, request)
+        rows = stored_payloads(snapshot, scope, request)
+        # Expired or edited cards can eliminate the last direct hit before the next daily run.
+        if not rows and not refreshed and UserJobMatch.objects.filter(user_id=snapshot.user_id, scope=scope).exists():
+            _refresh(profile, snapshot, limit)
+            rows = stored_payloads(snapshot, scope, request)
+        return rows
 
 
 def refresh_all_stored_profiles() -> int:

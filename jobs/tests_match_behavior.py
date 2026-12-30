@@ -207,6 +207,18 @@ class RecommendationTests(TestCase):
         self.assertEqual(rows[0]["match_percent"], 64)
         self.assertEqual(self.request("/one", jobId=direct.id).data, rows[0])
 
+    def test_expired_last_direct_card_activates_related_on_next_request(self):
+        primary = self.job("Product Designer")
+        secondary = self.job("Graphic Designer")
+        self.assertEqual([r["id"] for r in self.request().data], [primary.pk])
+        Job.objects.filter(pk=primary.pk).update(is_active=False)
+        self.assertEqual([r["id"] for r in self.request().data], [secondary.pk])
+
+    def test_unrelated_job_with_shared_skills_is_not_project_management(self):
+        for title in ("ლაივისა და ვიდეოკონტენტის წამყვანი", "სერვის კოორდინატორი"):
+            self.job(title, ["Excel", "Word"])
+        self.assertEqual(self.request(profession="Project Lead", skills=["Excel", "Word"]).data, [])
+
     def test_related_cannot_cross_cutoff_or_hide_applied(self):
         job = self.job("Graphic Designer", ["Excel", "Jira", "Git", "Word"])
         self.assertEqual(self.request(seniority="unknown").data, [])

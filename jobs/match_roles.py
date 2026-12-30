@@ -102,6 +102,10 @@ def resolve_role(title="", category="", family=""):
         return _BY_SLUG[slug]
     if _DESIGN.search(head):
         return Role(roles.DESIGN)
+    if re.search(r"\b(?:ვიდეოკონტენტის|გადაცემის|ეთერის|ტელე|რადიო)\s*წამყვან\w*", head):
+        return Role(roles.WRITING_MEDIA)
+    if re.search(r"\b(?:სერვის(?:ის)?|მომსახურების)\s+კოორდინატორ\w*", head):
+        return Role(roles.CUSTOMER_SUPPORT)
     # "Engineer" alone is ambiguous. The feed groups it with trades.
     generic = re.fullmatch(r"(?:(?:junior|senior|mid|lead|staff) )?engineer(?: [ivx]+)?", title)
     label = None if generic else (family or roles.search_role_family(title, None))
