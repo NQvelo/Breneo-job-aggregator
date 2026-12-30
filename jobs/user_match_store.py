@@ -11,7 +11,7 @@ from .match_score import MIN_RECOMMENDATION_PERCENT, UserSnapshot, parse_snapsho
 from .skill_variants import MIN_REQUIRED_SKILLS
 from .models import UserJobMatch, UserMatchSnapshot
 
-SCORING_VERSION = 5
+SCORING_VERSION = 6
 
 
 def snapshot_payload(snapshot: UserSnapshot) -> dict:

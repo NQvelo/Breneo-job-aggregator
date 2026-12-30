@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .industry_catalog import canonical
 from .match_roles import ADJACENT_PERCENT, DISTANT_SPECIALTY_PERCENT, Role, profession_percent, profile_role
 from .skill_variants import MIN_REQUIRED_SKILLS, normalize_skill_list, required_skills
 
@@ -82,6 +83,9 @@ INDUSTRY_RELATED = {
     "marketing": ["sales", "content"],
     "sales": ["marketing"],
     "content": ["design", "marketing"],
+    "real estate": ["construction"], "construction": ["real estate"],
+    "travel": ["hospitality"], "hospitality": ["travel", "food service"],
+    "food service": ["hospitality", "food and beverage"], "food and beverage": ["food service"],
 }
 
 _CEFR_ORDER = ["a1", "a2", "b1", "b2", "c1", "c2", "native"]
@@ -230,7 +234,7 @@ def parse_snapshot(payload: dict) -> UserSnapshot:
         if years <= 0:
             continue
         key = " ".join(tag.lower().split())
-        key = INDUSTRY_SYNONYMS.get(key, key)
+        key = canonical(INDUSTRY_SYNONYMS.get(key, key))
         if not key:
             continue
         industry_years[key] = industry_years.get(key, 0.0) + float(years)
@@ -322,10 +326,10 @@ def parse_industry_tags(tags_string) -> list[str]:
         for piece in raw.split(",")
     ]
     tags = [tag for tag in tags if tag]
-    canonical = [INDUSTRY_SYNONYMS.get(tag, tag) for tag in tags]
+    normalized = [canonical(INDUSTRY_SYNONYMS.get(tag, tag)) for tag in tags]
     deduped: list[str] = []
     seen: set[str] = set()
-    for tag in canonical:
+    for tag in normalized:
         if tag and tag not in seen:
             seen.add(tag)
             deduped.append(tag)

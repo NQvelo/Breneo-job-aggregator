@@ -25,7 +25,7 @@ from rest_framework.views import APIView
 from .match_behavior import personalize, record_view
 from .match_candidates import match_cards, ranked_scores, search_candidate_jobs
 from .job_search import read_filters
-from .match_score import SnapshotError, parse_snapshot, score_job
+from .match_score import SnapshotError, parse_snapshot, score_job, parse_industry_tags
 from .models import Job, visible_jobs_q
 from .user_match_store import matches_for_request
 
@@ -150,6 +150,7 @@ def job_match_payload(job, score, request=None) -> dict:
         "skills_percent": score.skills_percent,
         "experience_percent": score.experience_percent,
         "industry_percent": score.industry_percent,
+        "industry_tags": parse_industry_tags(job.industry_tags),
     }
 
 

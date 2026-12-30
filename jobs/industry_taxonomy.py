@@ -8,6 +8,9 @@ Implements: normalizeText, canonicalizeIndustryTag, Layer A (source) / B (compan
 from __future__ import annotations
 
 import re
+
+from .industry_catalog import ALIASES, canonical, company_industry
+from .industry_rules import industry_clue
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
@@ -33,10 +36,10 @@ def normalize_text(s: Optional[str]) -> str:
 
 def canonicalize_industry_tag(tag: Optional[str]) -> str:
     """normalizeText(tag) then apply INDUSTRY_SYNONYMS. Returns canonical tag or cleaned tag."""
-    normalized = normalize_text(tag)
+    normalized = normalize_text(canonical(tag))
     if not normalized:
         return ""
-    return INDUSTRY_SYNONYMS.get(normalized, normalized)
+    return canonical(INDUSTRY_SYNONYMS.get(normalized, normalized))
 
 
 # ---------------------------------------------------------------------------
@@ -51,7 +54,7 @@ INDUSTRY_SYNONYMS: Dict[str, str] = {
     "e-commerce": "e-commerce",
     "retail tech": "retail",
     "health tech": "healthcare",
-    "medtech": "healthcare",
+    "medtech": "medtech",
     "edtech": "education",
     "saas": "saas",
     "enterprise software": "enterprise software",
@@ -270,17 +273,21 @@ def determine_industry_tags(
     company_name: str,
     job_title: str,
     source_industry: Optional[str] = None,
+    description: str = "",
 ) -> Tuple[str, str]:
     """
     Deterministic industry from (company + title). Returns (industryTagsString, industrySource).
     industrySource is one of: "source" | "company_map" | "title_fallback" | "unknown".
     """
     # Layer A
-    layer_a = _layer_a_source(source_industry)
-    if layer_a:
+    layer_a = _layer_a_source(source_industry) if isinstance(source_industry, str) and canonical(source_industry) else []
+    if layer_a and all(t in ALIASES.values() or t in TITLE_INDUSTRY_KEYWORDS or t == "enterprise software" for t in layer_a):
         return _format_industry_tags(layer_a), INDUSTRY_SOURCE_SOURCE
 
     # Layer B
+    local = company_industry(company_name)
+    if local:
+        return local, INDUSTRY_SOURCE_COMPANY_MAP
     layer_b, company_key = _layer_b_company(company_name, job_title)
     if layer_b:
         return _format_industry_tags(layer_b), INDUSTRY_SOURCE_COMPANY_MAP
@@ -290,7 +297,7 @@ def determine_industry_tags(
     if layer_c:
         return _format_industry_tags(layer_c), INDUSTRY_SOURCE_TITLE_FALLBACK
 
-    return "", INDUSTRY_SOURCE_UNKNOWN
+    return industry_clue(company_name, job_title, description)
 
 
 # ---------------------------------------------------------------------------
@@ -311,6 +318,7 @@ def determine_industry(ctx: IndustryContext) -> List[str]:
         company_name=ctx.company_name or "",
         job_title=ctx.title or "",
         source_industry=ctx.source_industry_field,
+        description=ctx.description_raw,
     )
     if not tags_str:
         return []

@@ -11,7 +11,6 @@ from jobs.job_normalizer import normalize_job_fields
 from jobs.skill_variants import has_stored_skills
 from jobs.location_resolver import resolve_location
 from jobs.matching_normalizer import extract_visa_sponsorship, extract_work_authorization_required
-from jobs.industry_taxonomy import determine_industry_tags
 from jobs import fetchers
 from jobs.remote_worldwide_filter import blocked_source, is_international_listing_allowed
 from jobs.worldwide_sources import (
@@ -133,44 +132,6 @@ _LOCAL_NON_JOB_TITLE = re.compile(r"ტენდერ|tender", re.I)
 def _local_job_key(job_dict: dict) -> tuple:
     norm = lambda s: re.sub(r"\W+", " ", (s or "").lower()).strip()
     return norm(job_dict.get("title")), norm(job_dict.get("company"))
-
-def _compute_industry_tags(job_obj, raw_job_dict, created, logger_instance):
-    """Set job_obj.industry_tags from company + title (+ source). Does not save. If derived empty and existing set, keep existing."""
-    should_compute = (
-        created
-        or not (job_obj.industry_tags or "")
-        or job_obj.title != raw_job_dict.get("title")
-        or job_obj.description != raw_job_dict.get("description")
-    )
-    if not should_compute:
-        return
-    try:
-        source_industry = None
-        if isinstance(job_obj.raw, dict):
-            source_industry = (
-                job_obj.raw.get("industry")
-                or job_obj.raw.get("category")
-                or job_obj.raw.get("sector")
-            )
-        if not source_industry and job_obj.company and getattr(job_obj.company, "additional_details", None):
-            if isinstance(job_obj.company.additional_details, dict):
-                source_industry = (
-                    job_obj.company.additional_details.get("industry")
-                    or job_obj.company.additional_details.get("sector")
-                )
-        tags_str, _source = determine_industry_tags(
-            company_name=job_obj.company.name if job_obj.company else "",
-            job_title=job_obj.title or "",
-            source_industry=source_industry,
-        )
-        # If derived non-empty: overwrite. If derived empty and existing set: keep existing.
-        if tags_str:
-            job_obj.industry_tags = tags_str
-        elif not (job_obj.industry_tags or "").strip():
-            job_obj.industry_tags = ""
-    except Exception as e:
-        logger_instance.warning("Industry determination failed for %s: %s", job_obj.title, e)
-
 
 # Map platform to fetcher function
 PLATFORM_TO_FETCHER = {
@@ -616,13 +577,11 @@ class Command(BaseCommand):
                                 job_obj.location_country = norm["location_country"]
                             job_obj.visa_sponsorship = extract_visa_sponsorship(job_obj.description) or "unknown"
                             job_obj.work_authorization_required = extract_work_authorization_required(job_obj.description) or "unknown"
-                            _compute_industry_tags(job_obj, j, created, logger)
                             match_fields = [
                                 "work_mode", "seniority", "role_category", "min_years_experience",
                                 "skills_required", "skills_preferred", "tech_stack", "tech_stack_candidates",
                                 "languages_required", "embedding_text", "data_completeness_score",
                                 "visa_sponsorship", "work_authorization_required",
-                                "industry_tags",
                             ]
                             if norm.get("canonical_location") is not None:
                                 match_fields.append("location")
@@ -634,12 +593,6 @@ class Command(BaseCommand):
                             job_obj.save(update_fields=match_fields)
                         except Exception as e:
                             logger.warning(f"Matching fields normalizer failed for {job_obj.title}: {e}")
-                    else:
-                        # No description/qualifications: still compute industry_tags from title + company
-                        if job_obj.title:
-                            _compute_industry_tags(job_obj, j, created, logger)
-                            job_obj.save(update_fields=["industry_tags"])
-
                     # Publish only after normalization and rechecking the persisted evidence.
                     if platform not in LOCAL_GE_PLATFORMS:
                         check = {

@@ -1,63 +1,57 @@
-from django.core.management.base import BaseCommand
+from collections import Counter, defaultdict
 
-from jobs.models import Job
-from jobs.industry_taxonomy import determine_industry_tags
+from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
+
+from jobs.industry_rules import shareable
+from jobs.job_industry import consensus, direct
+from jobs.models import Job, visible_jobs_q
 
 
 class Command(BaseCommand):
-    help = "Backfill industry_tags for the most recent jobs."
+    help = "Reclassify job industries offline. Preserve manually entered tags and update only industry fields."
 
     def add_arguments(self, parser):
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=50,
-            help="Number of most recent jobs to update (default: 50). Use with --all to ignore.",
-        )
-        parser.add_argument(
-            "--all",
-            action="store_true",
-            help="Update every job in the table (no limit).",
-        )
+        parser.add_argument("--limit", type=int, default=50)
+        parser.add_argument("--all", action="store_true")
+        parser.add_argument("--dry-run", action="store_true")
 
+    @transaction.atomic
     def handle(self, *args, **options):
-        qs = Job.objects.order_by("-fetched_at")
-        if not options.get("all"):
-            qs = qs[: options["limit"]]
-
-        updated = 0
-        for job in qs:
-            source_industry = None
-            if isinstance(job.raw, dict):
-                source_industry = (
-                    job.raw.get("industry")
-                    or job.raw.get("category")
-                    or job.raw.get("sector")
-                )
-            company = job.company
-            if company and getattr(company, "additional_details", None) and isinstance(company.additional_details, dict):
-                source_industry = (
-                    source_industry
-                    or company.additional_details.get("industry")
-                    or company.additional_details.get("sector")
-                )
-
-            tags_str, _ = determine_industry_tags(
-                company_name=company.name if company else "",
-                job_title=job.title or "",
-                source_industry=source_industry,
-            )
-            # If derived non-empty: overwrite. If derived empty and existing set: keep existing.
-            if tags_str:
-                job.industry_tags = tags_str
-                job.save(update_fields=["industry_tags"])
-                updated += 1
-            elif not (job.industry_tags or "").strip():
-                job.industry_tags = ""
-                job.save(update_fields=["industry_tags"])
-                updated += 1
-
-        self.stdout.write(
-            self.style.SUCCESS(f"Updated industry_tags for {updated} job(s).")
-        )
-
+        if options["limit"] < 1:
+            raise CommandError("Expected a positive limit")
+        qs = Job.objects.select_related("company").only(
+            "industry_tags", "industry_source", "title", "description", "raw",
+            "company_id", "company__name", "company__additional_details",
+        ).order_by("-fetched_at", "-pk")
+        if not options["dry_run"]:
+            qs = qs.select_for_update(of=("self",))
+        jobs = list(qs if options["all"] else qs[:options["limit"]])
+        visible = set(Job.objects.filter(visible_jobs_q()).values_list("pk", flat=True))
+        evidence = defaultdict(set)
+        if not options["all"]:
+            for company_id, tags, source in Job.objects.filter(
+                company_id__in={j.company_id for j in jobs}
+            ).exclude(pk__in=[j.pk for j in jobs]).values_list("company_id", "industry_tags", "industry_source"):
+                evidence[company_id].add((tags, source))
+        predictions = {}
+        for job in jobs:
+            result = direct(job)
+            predictions[job.pk] = result
+            evidence[job.company_id].add(result)
+        shared = {key: consensus(values) for key, values in evidence.items()}
+        stats, live, changed = Counter(), Counter(), []
+        for job in jobs:
+            tags, source = predictions[job.pk]
+            if not tags and shared[job.company_id] and job.company_id and shareable(job.company.name):
+                tags, source = shared[job.company_id], "company_history"
+            stats[source or "unknown"] += 1
+            if job.pk in visible:
+                live[source or "unknown"] += 1
+            if (job.industry_tags or "", job.industry_source) != (tags, source):
+                job.industry_tags, job.industry_source = tags, source
+                changed.append(job)
+        if not options["dry_run"] and changed:
+            Job.objects.bulk_update(changed, ["industry_tags", "industry_source"], batch_size=150)
+        self.stdout.write(f"dry_run={options['dry_run']} processed={len(jobs)} changed={len(changed)}")
+        self.stdout.write(f"all={dict(stats)} visible={dict(live)}")

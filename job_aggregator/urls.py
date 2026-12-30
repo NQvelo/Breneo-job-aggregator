@@ -13,7 +13,7 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, Spec
 from django.views.generic import TemplateView
 
 from jobs.internal_match_views import JobMatchOneView, JobMatchSearchView, JobMatchesView, RecordJobView, MatchImpressionsView
-from jobs.models import JobDetailView, UserJobMatch, MatchImpression
+from jobs.models import Job, JobDetailView, UserJobMatch, MatchImpression
 
 
 def health(request):
@@ -25,12 +25,13 @@ def health(request):
 @require_safe
 def matching_ready(request):
     """Check the deployed schema independently of the DB-free liveness probe."""
-    required = {"0047_match_profession", "0048_candidate_job_views", "0049_match_impressions"}
+    required = {"0047_match_profession", "0048_candidate_job_views", "0049_match_impressions", "0050_industry_source"}
     try:
         applied = MigrationRecorder.Migration.objects.filter(app="jobs", name__in=required)
         ready = set(applied.values_list("name", flat=True)) == required
         # Resolve the actual columns without selecting any candidate records.
         UserJobMatch.objects.filter(pk=0, profession_percent=0).exists()
+        Job.objects.filter(pk=0, industry_source=None).exists()
         MatchImpression.objects.filter(pk=0, base_position=0).exists()
         JobDetailView.objects.filter(pk=0, viewed_on__isnull=False).exists()
     except DatabaseError:

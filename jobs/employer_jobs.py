@@ -143,6 +143,7 @@ def update_employer_job(job: Job, payload: dict[str, Any]) -> Job:
         job.benefits = (payload.get("benefits") or "").strip() or None
     if "industry_tags" in payload:
         job.industry_tags = (payload.get("industry_tags") or "").strip() or None
+        job.industry_source = "manual" if job.industry_tags else None
     if "posted_at" in payload:
         job.posted_at = payload.get("posted_at")
     if "skills_preferred" in payload:

@@ -540,6 +540,8 @@ class Job(models.Model):
     is_low_quality = models.BooleanField(default=False)
     is_duplicate = models.BooleanField(default=False)
 
+    industry_source = models.CharField(max_length=32, null=True, blank=True, editable=False)
+
     # Canonical industry tags for matching/filtering (comma-separated string)
     # Stored as: "banking, fintech, payments"
     industry_tags = models.TextField(
@@ -886,6 +888,11 @@ class Job(models.Model):
 
         changes = kwargs.get("update_fields")
         derived = []
+        if changes is None or {"company", "company_id", "title", "description", "raw", "industry_tags"}.intersection(changes):
+            from .job_industry import classify_job
+
+            self.industry_tags, self.industry_source = classify_job(self)
+            derived.extend(("industry_tags", "industry_source"))
         if changes is None or {"salary", "raw", "description"}.intersection(changes):
             self.salary_min, self.salary_max, self.salary_currency, self.salary_period = salary_fields(
                 self.salary, self.raw, self.description
