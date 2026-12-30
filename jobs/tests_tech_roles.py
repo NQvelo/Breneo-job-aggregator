@@ -28,7 +28,7 @@ class TechRoleTests(SimpleTestCase):
         for title in (
             CASHIER, "მოლარე-ოპერატორი", "Data Entry Operator", "IT Recruiter", "Software Sales Manager",
             "ფილიალის მენეჯერი", "Software Company Accountant", "Customer Support Agent", "მრჩეველი",
-            "Business Developer", "HVAC Engineer", "Registered Nurse", "ფიზიკური უსაფრთხოების სპეციალისტი",
+            "Business Developer", "HVAC Engineer", "MEP ინჟინერი", "მექანიკური სისტემების ინჟინერი", "Registered Nurse", "ფიზიკური უსაფრთხოების სპეციალისტი",
             "გათბობისა და ვენტილაციის სისტემების სპეციალისტი", "Digital Marketing Manager", "",
         ):
             with self.subTest(title=title):
@@ -39,6 +39,7 @@ class TechRoleTests(SimpleTestCase):
         self.assertFalse(is_tech_role("აპლიკაციის ტესტერი", "დაეხმარე ბიზნესს ანგარიშის გახსნაში"))
         self.assertTrue(is_tech_role("აპლიკაციის ტესტერი", "ტესტირების სცენარების დაწერა და ხარვეზების პოვნა"))
         self.assertFalse(is_tech_role("Project Manager", "Our software company is opening offices"))
+        self.assertFalse(is_tech_role("Project Manager", "Agile/Scrum preferred. Use software such as P6."))
         self.assertTrue(is_tech_role("Project Manager", "Lead software development sprints"))
         self.assertFalse(is_tech_role("Engineer", "Excel, Word, email"))
         self.assertTrue(is_tech_role("Engineer", "Develop with Python and Docker"))
@@ -85,3 +86,19 @@ class TechPublicationTests(TestCase):
         job.description = "Facilities and renovations"
         job.save(update_fields=["description"])
         self.assertFalse(Job.objects.filter(visible_jobs_q()).exists())
+
+    def test_recheck_defaults_to_preview_and_converges(self):
+        from io import StringIO
+        from django.core.management import call_command
+
+        company = Company.objects.create(name="Example")
+        wrong = Job.objects.create(company=company, title="MEP ინჟინერი", platform="employer",
+                                   external_job_id="mep")
+        Job.objects.filter(pk=wrong.pk).update(is_tech_role=True)
+        call_command("recheck_tech_roles", stdout=StringIO())
+        self.assertTrue(Job.objects.filter(visible_jobs_q()).exists())
+        call_command("recheck_tech_roles", apply=True, stdout=StringIO())
+        self.assertFalse(Job.objects.filter(visible_jobs_q()).exists())
+        check = StringIO()
+        call_command("recheck_tech_roles", stdout=check)
+        self.assertIn("admit=0 exclude=0", check.getvalue())

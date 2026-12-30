@@ -15,7 +15,8 @@ _OTHER = _terms(
     r"sales development|customer success|account manager|construction|warehouse worker|physical security|food safety|tender|social media|brand rep",
     r"მოლარ\w*|კასირ\w*|მობილური ფილიალ\w*|სესხ\w*|საკრედიტო ოფიც\w*|ინკასატორ\w*",
     r"ბუღალტერ\w*|გაყიდვ\w*|მარკეტინგ\w*|რეკრუტერ\w*|მრჩეველ\w*|ექთან\w*|მძღოლ\w*",
-    r"hvac|ventilation|plumbing|ელექტრიკოს\w*|ვენტილაცი\w*|წყალმომარაგებ\w*|გათბობ\w*|დაბალი ძაბვის|"
+    r"mep|hvac|ventilation|plumbing|electrical systems|fire protection|"
+    r"მექანიკურ\w*|ელექტრომექანიკ\w*|სანტექნიკ\w*|წყალარინებ\w*|ხანძარ\w*|ელექტრიკოს\w*|ვენტილაცი\w*|წყალმომარაგებ\w*|გათბობ\w*|დაბალი ძაბვის|"
     r"სახანძრო|ტურიზმ\w*|სასწავლო კურსი|უძრავი ქონებ\w*|მშენებელ\w*",
     r"ტენდერ\w*|სამშენებლო|მშენებლობ\w*|ფიზიკური უსაფრთხოებ\w*|სურსათის|დისტრიბუცი\w*",
 )
@@ -69,7 +70,9 @@ _STACK = _terms(
 _TESTING = _terms(r"bug\w*|test cases?|regression|jira|qa|ხარვეზ\w*|ბაგებ\w*|ტესტირების სცენარ\w*")
 _DELIVERY = _terms(
     r"sdlc|software development|software engineering|software delivery|engineering teams?|"
-    r"agile|scrum|sprint\w*|product roadmap|backlog|პროგრამული უზრუნველყოფის (?:შემუშავებ\w*|განვითარებ\w*)",
+    r"mobile app development|platform development|web development|software products?|"
+    r"(?:digital|saas) product(?:s| delivery| development)?|it projects?|telecommunications projects?|"
+    r"(?:პროგრამული უზრუნველყოფის|ციფრული პროდუქტ\w*|მობილური აპლიკაცი\w*) (?:შემუშავებ\w*|განვითარებ\w*)",
 )
 _MANAGEMENT = _terms(r"project manager|product manager|პროექტ\w* მენეჯერ\w*|პროდუქტის მენეჯერ\w*")
 
@@ -99,6 +102,6 @@ def is_tech_role(title, description=None):
         return bool(_TESTING.search(body))
     if _DOMAIN.search(name):
         return True
-    if _MANAGEMENT.search(name) and not _DELIVERY.search(body):
-        return False
+    if _MANAGEMENT.search(name):
+        return bool(_DELIVERY.search(body))
     return bool(_DOMAIN.search(body) or len(set(_STACK.findall(body))) >= 2)
