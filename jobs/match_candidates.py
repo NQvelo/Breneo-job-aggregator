@@ -94,7 +94,8 @@ def candidate_jobs(
     else:
         raise ValueError("scope must be georgia or worldwide")
     qs = _exclude_applied(qs.filter(visible_jobs_q()), user_id)
-    return _apply_match_window(qs, user_seniority, user_skills).order_by()
+    # Profile seniority and skills affect scoring; do not lose eligible roles before scoring.
+    return qs.order_by()
 
 
 def _apply_match_window(qs, user_seniority: str, user_skills: list[str]):
@@ -118,7 +119,7 @@ def search_candidate_jobs(
     user_id: str | None = None,
 ):
     base = _exclude_applied(Job.objects.filter(visible_jobs_q()), user_id)
-    base = _apply_match_window(base, user_seniority, user_skills)
+    # Manual search uses only explicit filters; matching affects rank, not visibility.
     ordered, _ = apply_search(base, filters)
     return ordered.order_by() if filters["sort"] == "relevance" else ordered
 
@@ -139,8 +140,7 @@ def ranked_scores(qs, snapshot, limit, *, search_sort=None, keep_ids=()):
             score = score_job(job, snapshot)
             if search_sort is None and not score.recommendable:
                 continue
-            if search_sort and score.match_percent == 0 and score.skills_percent is not None:
-                continue
+            # Zero-scored vacancies remain legitimate manual search results.
             if search_sort is None and score.related:
                 related.append((rank_key(job, score), score))
                 if job.id in keep_ids:

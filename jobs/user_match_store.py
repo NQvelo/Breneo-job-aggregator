@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from django.db import transaction
 from django.utils import timezone
 
@@ -11,7 +13,8 @@ from .match_score import MIN_RECOMMENDATION_PERCENT, UserSnapshot, parse_snapsho
 from .skill_variants import MIN_REQUIRED_SKILLS
 from .models import UserJobMatch, UserMatchSnapshot
 
-SCORING_VERSION = 6
+SCORING_VERSION = 7
+EMPTY_MATCH_REFRESH_INTERVAL = timedelta(minutes=5)
 
 
 def snapshot_payload(snapshot: UserSnapshot) -> dict:
@@ -105,10 +108,15 @@ def matches_for_request(snapshot: UserSnapshot, scope: str, limit: int, request=
             profile.match_limit = limit
             profile.save(update_fields=["match_limit", "updated_at"])
         rows = stored_payloads(snapshot, scope, request)
-        # Expired or edited cards can eliminate the last direct hit before the next daily run.
-        if not rows and not refreshed and UserJobMatch.objects.filter(user_id=snapshot.user_id, scope=scope).exists():
-            _refresh(profile, snapshot, limit)
-            rows = stored_payloads(snapshot, scope, request)
+        # Expired or edited cards can eliminate the last direct hit. Initially
+        # empty caches also need a bounded retry when eligible jobs are ingested.
+        if not rows and not refreshed:
+            has_stored = UserJobMatch.objects.filter(user_id=snapshot.user_id, scope=scope).exists()
+            stale_empty = (profile.last_refreshed_at is None or
+                           timezone.now() - profile.last_refreshed_at >= EMPTY_MATCH_REFRESH_INTERVAL)
+            if has_stored or stale_empty:
+                _refresh(profile, snapshot, limit)
+                rows = stored_payloads(snapshot, scope, request)
         return rows
 
 

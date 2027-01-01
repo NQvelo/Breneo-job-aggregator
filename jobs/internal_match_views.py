@@ -221,7 +221,7 @@ def _search_filters(body: dict) -> dict:
 
 @method_decorator(never_cache, name="dispatch")
 class JobMatchSearchView(InternalMatchView):
-    """Keep jobs without a skill score even when no other component yields points."""
+    """Search all eligible jobs using explicit filters; match scores rank results."""
 
     @extend_schema(exclude=True)
     def post(self, request):

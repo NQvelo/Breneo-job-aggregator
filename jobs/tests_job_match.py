@@ -244,7 +244,7 @@ class InternalMatchApiTests(TestCase):
             posted_at=self.now,
         )
         self._job("accountant", title="Accountant", skills_required=BACKEND, seniority="mid")
-        self._job("react-other-skill", title="React Designer", skills_required=["Go", "Git", "Docker", "Redis", "AWS"], seniority="mid")
+        other_skill = self._job("react-other-skill", title="React Developer (other stack)", skills_required=["Go", "Git", "Docker", "Redis", "AWS"], seniority="mid")
 
         body = {
             "userId": "user-1",
@@ -260,7 +260,7 @@ class InternalMatchApiTests(TestCase):
         response = self._post("/internal/job-matches/search", body)
         self.assertEqual(response.status_code, 200)
         ids = [row["id"] for row in response.data]
-        self.assertCountEqual(ids, [older.id, newer.id])
+        self.assertCountEqual(ids, [older.id, newer.id, other_skill.id])
         self.assertGreater(response.data[0]["match_percent"], 0)
         self.assertGreaterEqual(response.data[0]["match_percent"], response.data[1]["match_percent"])
 
@@ -374,7 +374,7 @@ class InternalMatchApiTests(TestCase):
     def test_no_skills_does_not_require_overlap(self):
         mid = self._job("mid-eligible", title="Backend Developer", skills_required=BACKEND)
         empty = self._job("mid-empty", title="Backend Developer", skills_required=[])
-        self._job("lead-empty", title="Backend Developer", skills_required=[], seniority="lead")
+        lead = self._job("lead-empty", title="Backend Developer", skills_required=[], seniority="lead")
         body = {
             "userId": "user-1",
             "profileVersion": "v3",
@@ -389,7 +389,46 @@ class InternalMatchApiTests(TestCase):
         }
         response = self._post("/internal/job-matches", body)
         self.assertEqual({row["id"]: row["skills_percent"] for row in response.data},
-                         {mid.id: None, empty.id: None})
+                         {mid.id: None, empty.id: None, lead.id: None})
+
+    def test_designer_eligible_even_without_exact_overlap_or_nearby_seniority(self):
+        job = self._job("design-gap", title="Senior Product Designer",
+                        location="Remote, Global", location_country=None,
+                        work_mode="remote", seniority="lead",
+                        skills_required=["Sketch", "Photoshop", "Illustrator", "After Effects", "InDesign"])
+        body = _snapshot(profession="Product Designer", skills=["Python"], seniority="mid",
+                         yearsExperienceTotal=None, industryYears={}, languages=[],
+                         scope="worldwide", limit=10)
+        detail = self._post("/internal/job-matches/one", body | {"jobId": job.id})
+        self.assertEqual(detail.status_code, 200)
+        self.assertGreaterEqual(detail.data["match_percent"], 35)
+        search = self._post("/internal/job-matches/search", body | {"title": ["Product Designer"]})
+        self.assertEqual([r["id"] for r in search.data], [job.id])
+        recs = self._post("/internal/job-matches", body)
+        self.assertEqual([r["id"] for r in recs.data], [job.id])
+        self.assertEqual(recs.data[0]["match_percent"], detail.data["match_percent"])
+
+    def test_manual_search_includes_zero_score_but_not_recommendations(self):
+        job = self._job("no-match", title="Backend Developer", skills_required=BACKEND)
+        body = _snapshot(profession="Product Designer", skills=["Figma"], seniority="unknown",
+                         yearsExperienceTotal=None, industryYears={}, languages=[],
+                         scope="worldwide", limit=10)
+        search = self._post("/internal/job-matches/search", body | {"title": ["Backend Developer"]})
+        self.assertEqual([r["id"] for r in search.data], [job.id])
+        self.assertEqual(search.data[0]["match_percent"], 0)
+        self.assertEqual(self._post("/internal/job-matches", body).data, [])
+
+    def test_empty_recommendations_refresh_after_interval(self):
+        from jobs.models import UserMatchSnapshot
+        body = _snapshot(profession="Product Designer", skills=["Figma"], seniority="mid",
+                         yearsExperienceTotal=None, industryYears={}, languages=[],
+                         scope="worldwide", limit=10)
+        self.assertEqual(self._post("/internal/job-matches", body).data, [])
+        job = self._job("new-designer", title="Product Designer", skills_required=["Figma"])
+        self.assertEqual(self._post("/internal/job-matches", body).data, [])
+        UserMatchSnapshot.objects.filter(user_id=body["userId"], scope="worldwide").update(
+            last_refreshed_at=timezone.now() - timedelta(minutes=6))
+        self.assertEqual([r["id"] for r in self._post("/internal/job-matches", body).data], [job.id])
 
     def test_scopes_split_georgia_and_worldwide(self):
         world = self._job("world")
@@ -591,8 +630,10 @@ class InternalMatchApiTests(TestCase):
         body["limit"] = 2
         self.assertEqual([r["id"] for r in self._post("/internal/job-matches", body).data], [two.id, one.id])
         body["skills"] = ["Go", "Rust", "Java"]
-        for path in ("/internal/job-matches", "/internal/job-matches/search"):
-            self.assertEqual([r["id"] for r in self._post(path, body).data], [other.id])
+        self.assertEqual([r["id"] for r in self._post("/internal/job-matches", body).data], [other.id])
+        rows = self._post("/internal/job-matches/search", body).data
+        self.assertEqual([r["id"] for r in rows], [other.id, two.id])
+        self.assertGreaterEqual(rows[0]["match_percent"], rows[1]["match_percent"])
 
     def test_empty_profile_and_real_role_conflict_do_not_generate_recommendations(self):
         self._job("conflict", title="Accountant", skills_required=BACKEND)
