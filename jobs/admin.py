@@ -1,6 +1,8 @@
 from django import forms
 from django.contrib import admin
+from django.db.models import Exists, OuterRef
 from django.utils.html import format_html
+from .applied_jobs import active_applications
 from .models import (
     Job,
     Company,
@@ -170,8 +172,45 @@ class CompanyAdmin(admin.ModelAdmin):
     job_count.short_description = "Jobs"
 
 
+class ActiveApplicationInline(admin.TabularInline):
+    model = JobApplication
+    verbose_name_plural = "Active applications"
+    fields = ("external_user_id", "external_user_name", "external_user_surname",
+              "external_user_email", "status", "applied_at")
+    readonly_fields = fields
+    ordering = ("-applied_at",)
+    extra = 0
+    can_delete = False
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).filter(pk__in=active_applications())
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(Job)
 class JobAdmin(admin.ModelAdmin):
+    inlines = (ActiveApplicationInline,)
+
+    def get_list_display(self, request):
+        columns = super().get_list_display(request)
+        if self.admin_site.get_model_admin(JobApplication).has_view_permission(request):
+            return (*columns[:2], "applied", *columns[2:])
+        return columns
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).annotate(
+            has_applications=Exists(active_applications().filter(job_id=OuterRef("pk")))
+        )
+
+    @admin.display(boolean=True, ordering="has_applications", description="Applied")
+    def applied(self, obj):
+        return obj.has_applications
+
     form = JobAdminForm
     list_display = (
         "title",

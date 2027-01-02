@@ -9,15 +9,18 @@ from .models import JobApplication
 _APPS_VERSION_TTL_SECONDS = 30 * 24 * 60 * 60
 
 
+def active_applications():
+    return JobApplication.objects.filter(withdrawn_at__isnull=True).exclude(
+        status=JobApplication.Status.SAVED
+    )
+
+
 def active_applied_job_ids(user_id: str | None) -> set[int]:
     if not user_id:
         return set()
     return set(
-        JobApplication.objects.filter(
-            external_user_id=str(user_id),
-            withdrawn_at__isnull=True,
-        )
-        .exclude(status=JobApplication.Status.SAVED)
+        active_applications()
+        .filter(external_user_id=str(user_id))
         .values_list("job_id", flat=True)
     )
 

@@ -1,7 +1,8 @@
 import os
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.contrib.auth import get_user_model
+from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -75,6 +76,45 @@ class JobApplicationAPITests(TestCase):
         row = JobApplication.objects.get(pk=data["id"])
         self.assertEqual(row.external_user_email, "jane@example.com")
         self.assertEqual(row.status, JobApplication.Status.APPLIED)
+
+    def test_admin_shows_only_active_applications_on_the_specific_job(self):
+        staff = get_user_model().objects.create_superuser(username="admin")
+        browser = Client()
+        browser.force_login(staff)
+        other = Job.objects.create(
+            title="Other role", company=self.company, platform="employer",
+            external_job_id="employer-test-2",
+        )
+        JobApplication.objects.create(
+            job=other, external_user_id="other-applicant", applied_at=timezone.now(),
+        )
+        JobApplication.objects.create(
+            job=self.job, external_user_id="saved-only", status=JobApplication.Status.SAVED,
+        )
+        listing = reverse("admin:jobs_job_changelist")
+        detail = reverse("admin:jobs_job_change", args=[self.job.pk])
+
+        def indicators():
+            rows = browser.get(listing).context["cl"].result_list
+            return {job.pk: job.has_applications for job in rows}
+
+        self.assertEqual(indicators(), {self.job.pk: False, other.pk: True})
+        response = self.client.post(
+            reverse("job_apply", kwargs={"job_id": self.job.pk}),
+            {"external_user_id": self.user_id}, format="json", **_bff_headers(self.user_id),
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(indicators()[self.job.pk])
+        page = browser.get(detail)
+        self.assertContains(page, self.user_id)
+        self.assertNotContains(page, "saved-only")
+        self.assertNotContains(page, "other-applicant")
+        active = JobApplication.objects.filter(job=self.job, external_user_id=self.user_id)
+        active.update(status=JobApplication.Status.INTERVIEW)
+        self.assertTrue(indicators()[self.job.pk])
+        active.update(withdrawn_at=timezone.now())
+        self.assertFalse(indicators()[self.job.pk])
+        self.assertNotContains(browser.get(detail), self.user_id)
 
     def test_apply_accepts_camelcase_bff_fields(self):
         url = reverse("job_apply", kwargs={"job_id": self.job.id})
